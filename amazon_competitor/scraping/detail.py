@@ -13,10 +13,14 @@ import requests
 from pathlib import Path
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+REPORT_DIR = PROJECT_ROOT / "reports" / "legacy"
+
+
 class AmazonDetailCrawler:
     """Amazon 商品详情页爬虫类"""
     
-    def __init__(self, headless: bool = False, use_saved_login: bool = True, local_port: int = None):
+    def __init__(self, headless: bool = False, use_saved_login: bool = True, local_port: int = None, *, page=None):
         """
         初始化爬虫
         
@@ -24,14 +28,17 @@ class AmazonDetailCrawler:
             headless: 是否无头模式运行
             use_saved_login: 是否使用保存的登录信息（用户数据目录）
             local_port: 接管本地浏览器的端口号（如 9333），如果指定则忽略其他参数
+            page: 可选的现有页面，由调用方管理其生命周期
         """
-        self.page = None
+        self.page = page
+        self._owns_page = page is None
         self.browser = None
         self.headless = headless
         self.use_saved_login = use_saved_login
         self.local_port = local_port
         self.base_url = "https://www.amazon.com/dp/"
-        self._init_browser()
+        if page is None:
+            self._init_browser()
 
     def _init_browser(self):
         """初始化浏览器配置，设置去指纹参数"""
@@ -140,7 +147,7 @@ class AmazonDetailCrawler:
 
         # 是否使用用户数据目录（保存登录信息）
         if self.use_saved_login:
-            user_data_dir = os.path.join(os.path.dirname(__file__), 'edge_browser_data')
+            user_data_dir = str(PROJECT_ROOT / "InfoCrawler-main" / "amazonDetailInfo" / "edge_browser_data")
             co.set_user_data_path(user_data_dir)
             print(f"✅ 使用 Edge 用户数据目录: {user_data_dir}")
 
@@ -205,19 +212,7 @@ class AmazonDetailCrawler:
             self.page.get(url)
             time.sleep(3)  # 等待页面加载
             
-            # 提取标题
-            product_data['title'] = self._extract_title()
-            
-            # 提取五点描述
-            product_data['bullet_points'] = self._extract_bullet_points()
-            
-            # 提取价格
-            product_data['price'] = self._extract_price()
-            
-            # 提取商品详情
-            product_data['product_details'] = self._extract_product_details()
-            
-            # 提取 A+ 页图片
+            self.extract_current_details(product_data)
             product_data['aplus_images'] = self._extract_aplus_images(asin)
             
             print(f"✅ 成功爬取 ASIN: {asin}")
@@ -228,6 +223,14 @@ class AmazonDetailCrawler:
             import traceback
             traceback.print_exc()
             return product_data
+
+    def extract_current_details(self, product_data: Dict):
+        """填充当前商品页面的文本字段，保留已经读取的标题。"""
+        if not product_data.get('title'):
+            product_data['title'] = self._extract_title()
+        product_data['bullet_points'] = self._extract_bullet_points()
+        product_data['price'] = self._extract_price()
+        product_data['product_details'] = self._extract_product_details()
     
     def _extract_title(self) -> Optional[str]:
         """提取商品标题"""
@@ -252,7 +255,7 @@ class AmazonDetailCrawler:
                 for li in li_elements:
                     text = li.text.strip()
                     # 过滤掉空文本和"See more product details"等无关内容
-                    if text and not text.startswith('See more') and len(text) > 10:
+                    if text and not text.startswith('See more'):
                         bullet_points.append(text)
                 print(f"  五点描述: 共 {len(bullet_points)} 条")
         except Exception as e:
@@ -512,7 +515,7 @@ class AmazonDetailCrawler:
             min_size_kb: 最小文件大小（KB），默认100KB
         """
         # 创建图片保存目录
-        img_dir = Path(__file__).parent / 'aplus_images' / asin
+        img_dir = REPORT_DIR / 'aplus_images' / asin
         img_dir.mkdir(parents=True, exist_ok=True)
         
         downloaded_count = 0
@@ -606,7 +609,8 @@ class AmazonDetailCrawler:
     def _save_results(self, products: List[Dict], output_file: str):
         """保存结果到 JSON 文件"""
         try:
-            output_path = Path(__file__).parent / output_file
+            output_path = REPORT_DIR / output_file
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(products, f, ensure_ascii=False, indent=2)
             print(f"\n✅ 结果已保存到: {output_path}")
@@ -615,7 +619,7 @@ class AmazonDetailCrawler:
     
     def close(self):
         """关闭浏览器"""
-        if self.page:
+        if self.page and self._owns_page:
             try:
                 self.page.close()
                 print("标签页已关闭")

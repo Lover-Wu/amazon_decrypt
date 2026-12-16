@@ -96,7 +96,9 @@ class AmazonCrawler:
 
         # 用户数据目录
         if self.use_saved_login:
-            user_data_dir = os.path.join(os.path.dirname(__file__), 'amazon_browser_data')
+            user_data_dir = os.path.join(
+                os.path.dirname(os.path.dirname(__file__)), 'InfoCrawler-main', 'My_write_amazon', 'amazon_browser_data'
+            )
             # 确保目录存在并可写
             self._ensure_user_data_dir(user_data_dir)
             co.set_user_data_path(user_data_dir)

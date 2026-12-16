@@ -5,9 +5,10 @@ Amazon 爬虫测试脚本 - 使用 Microsoft Edge 浏览器
 """
 
 import os
-import sys
-from amazon_search_crawler import AmazonSearchCrawler
 import json
+
+from legacy.amazon_search_crawler import EnhancedAmazonSearchCrawler
+from . import OUTPUT_DIR
 
 
 def test_search():
@@ -44,7 +45,7 @@ def test_search():
 
         try:
             # 先尝试接管模式（如果Edge已用调试模式启动）
-            crawler = AmazonSearchCrawler(
+            crawler = EnhancedAmazonSearchCrawler(
                 headless=False,  # 显示浏览器窗口，便于观察
                 local_port=9333  # 接管模式端口
             )
@@ -54,7 +55,7 @@ def test_search():
             print("\n🔄 正在自动启动 Edge 浏览器...")
 
             # 接管失败，使用自动启动模式
-            crawler = AmazonSearchCrawler(
+            crawler = EnhancedAmazonSearchCrawler(
                 headless=False,  # 显示浏览器窗口
                 browser_type='edge'  # 指定使用Edge浏览器
             )
@@ -93,7 +94,8 @@ def test_search():
                 print()
 
             # 保存结果到 JSON 文件
-            output_file = f"amazon_results_{keyword.replace(' ', '_')}.json"
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            output_file = OUTPUT_DIR / f"amazon_results_{keyword.replace(' ', '_')}.json"
             with open(output_file, 'w', encoding='utf-8') as f:
                 json.dump(results, f, ensure_ascii=False, indent=2)
 

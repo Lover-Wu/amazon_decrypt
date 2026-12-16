@@ -112,10 +112,11 @@ class EnhancedAmazonSearchCrawler:
             )
 
         if self.use_saved_login:
+            profile_root = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'InfoCrawler-main')
             if self.browser_type == 'edge':
-                user_data_dir = os.path.join(os.path.dirname(__file__), 'edge_browser_data')
+                user_data_dir = os.path.join(profile_root, 'edge_browser_data')
             else:
-                user_data_dir = os.path.join(os.path.dirname(__file__), 'browser_data')
+                user_data_dir = os.path.join(profile_root, 'browser_data')
             co.set_user_data_path(user_data_dir)
             print(f"✅ 使用用户数据目录: {user_data_dir}")
 

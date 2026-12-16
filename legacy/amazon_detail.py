@@ -74,7 +74,8 @@ class AmazonSearchDetailCrawler:
         # 是否使用用户数据目录
         if self.use_saved_login:
             # 使用与该文件同目录下的 edge_browser_data 目录保存 profile
-            user_data_dir = os.path.join(os.path.dirname(__file__), 'edge_browser_data')
+            profile_root = Path(__file__).resolve().parents[1] / "InfoCrawler-main" / "My_write_amazon"
+            user_data_dir = str(profile_root / "edge_browser_data")
             # 确保目录存在（会创建目录）
             self._ensure_user_data_dir(user_data_dir)
             co.set_user_data_path(user_data_dir)
@@ -599,7 +600,7 @@ class AmazonSearchDetailCrawler:
             }
 
             # 确保目录存在
-            output_path = Path(__file__).parent / filename
+            output_path = Path(__file__).resolve().parents[1] / "reports" / "legacy" / filename
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
             # 保存为JSON

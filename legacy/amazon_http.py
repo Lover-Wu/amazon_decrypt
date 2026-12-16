@@ -10,7 +10,7 @@ import sys
 import re
 
 # 获取当前Python文件所在的目录
-current_dir = os.path.dirname(os.path.abspath(__file__))
+current_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'reports', 'legacy')
 print(f"当前文件目录: {current_dir}")
 
 

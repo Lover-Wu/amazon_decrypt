@@ -3,8 +3,9 @@
 """
 import json
 import pandas as pd
-from pathlib import Path
-from amazon_detail_crawler import AmazonDetailCrawler
+
+from amazon_competitor.scraping.detail import AmazonDetailCrawler
+from . import OUTPUT_DIR, SAMPLE_EXCEL
 
 
 def test_single_product():
@@ -47,7 +48,8 @@ def test_single_product():
         print(f"\nA+ 图片: {len(product['aplus_images'])} 张")
         
         # 保存结果到 JSON 文件
-        output_file = Path(__file__).parent / f'test_product_{test_asin}.json'
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        output_file = OUTPUT_DIR / f'test_product_{test_asin}.json'
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(product, f, ensure_ascii=False, indent=2)
         print(f"\n✅ 结果已保存到: {output_file}")
@@ -76,7 +78,7 @@ def test_multiple_products():
         # 批量爬取
         products = crawler.crawl_products_from_list(
             asins=test_asins,
-            output_file='test_amazon_products.json'
+            output_file=str(OUTPUT_DIR / 'test_amazon_products.json')
         )
         
         print(f"\n✅ 成功爬取 {len(products)} 个商品")
@@ -126,7 +128,7 @@ def test_excel_crawl():
     print("="*60)
     
     # Excel 文件路径
-    excel_file = Path(__file__).parent / 'KeywordMining-US-bedroom-desk-Last-30-days-233298.xlsx'
+    excel_file = SAMPLE_EXCEL
     
     if not excel_file.exists():
         print(f"❌ Excel 文件不存在: {excel_file}")
@@ -207,7 +209,7 @@ def test_excel_crawl():
         # 批量爬取
         products = crawler.crawl_products_from_list(
             asins=selected_asins,
-            output_file=f'amazon_products_{start_idx}_to_{end_idx}.json'
+            output_file=str(OUTPUT_DIR / f'amazon_products_{start_idx}_to_{end_idx}.json')
         )
         
         print("\n" + "="*60)
