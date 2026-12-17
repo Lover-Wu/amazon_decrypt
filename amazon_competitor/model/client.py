@@ -19,6 +19,10 @@ SETTING_NAMES = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
 class ModelError(RuntimeError):
     """A user-facing model error that omits API credentials and response bodies."""
 
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class ModelClient:
     def __init__(self, base_url, api_key, model):
@@ -58,16 +62,19 @@ class ModelClient:
                 ],
             )
         except APITimeoutError:
-            raise ModelError("模型请求超时") from None
+            raise ModelError("模型请求超时", retryable=True) from None
         except APIConnectionError:
-            raise ModelError("无法连接已配置的模型接口") from None
+            raise ModelError("无法连接已配置的模型接口", retryable=True) from None
         except APIStatusError as exc:
-            raise ModelError(f"模型接口返回 HTTP {exc.status_code}") from None
+            raise ModelError(
+                f"模型接口返回 HTTP {exc.status_code}",
+                retryable=exc.status_code in {408, 429} or exc.status_code >= 500,
+            ) from None
         except OpenAIError:
             raise ModelError("模型接口调用失败") from None
         text = response.choices[0].message.content if response.choices else None
         if not isinstance(text, str) or not text.strip():
-            raise ModelError("模型未返回文本")
+            raise ModelError("模型未返回文本", retryable=True)
         return text
 
     def complete_json(self, instruction, data):
@@ -76,7 +83,7 @@ class ModelClient:
         try:
             result = json.loads(fenced[1] if fenced else text)
         except ValueError:
-            raise ModelError("模型返回的内容无法解析为 JSON") from None
+            raise ModelError("模型返回的内容无法解析为 JSON", retryable=True) from None
         if not isinstance(result, dict):
-            raise ModelError("模型返回的内容不是 JSON 对象")
+            raise ModelError("模型返回的内容不是 JSON 对象", retryable=True)
         return result

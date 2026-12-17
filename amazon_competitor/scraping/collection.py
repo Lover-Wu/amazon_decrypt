@@ -1,7 +1,10 @@
 """Search Amazon US and collect public product details by ASIN."""
 
 from datetime import datetime, timezone
+import os
+from pathlib import Path
 import re
+from shutil import which
 from urllib.parse import urlencode, urljoin, urlsplit
 
 from DrissionPage import ChromiumOptions, ChromiumPage
@@ -136,11 +139,25 @@ def collect_report(page, keyword, max_pages, extraction_model=None):
     return report
 
 
+def default_chrome_path():
+    if os.name == "nt":
+        for directory in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            root = os.environ.get(directory)
+            if root:
+                path = Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"
+                if path.is_file():
+                    return str(path)
+    else:
+        app = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if app.is_file():
+            return str(app)
+    return which("google-chrome") or which("google-chrome-stable") or which("chrome") or "chrome"
+
+
 def collect_with_browser(keyword, max_pages, extraction_model=None, *, browser_path=None, headed=False):
     options = ChromiumOptions(read_file=False).auto_port().headless(not headed)
     options.set_pref("intl.accept_languages", "en-US,en")
-    if browser_path:
-        options.set_browser_path(str(browser_path.resolve()))
+    options.set_browser_path(str(browser_path.resolve()) if browser_path else default_chrome_path())
     page = ChromiumPage(options)
     try:
         return collect_report(page, keyword, max_pages, extraction_model)

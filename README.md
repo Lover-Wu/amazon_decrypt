@@ -4,12 +4,12 @@
 
 ## 运行
 
-在仓库根目录执行。需要 Python 和本机 Chrome 或 Edge。建议在 Python 虚拟环境中安装依赖。
+在仓库根目录执行。需要 Python 和本机 Google Chrome。建议在 Python 虚拟环境中安装依赖。
 
     python -m pip install -r requirements.txt
     python -m amazon_competitor "computer desk"
 
-默认搜索最多 3 页，报告写入 reports 目录。使用 --output-dir 指定输出位置，使用 --max-pages 调整搜索页数。浏览器路径未被识别时，通过 --browser-path 指定 Chrome 或 Edge 可执行文件。使用 --headed 可查看浏览器窗口。
+默认搜索最多 3 页，报告写入 reports 目录。使用 --output-dir 指定输出位置，使用 --max-pages 调整搜索页数。采集默认使用 Google Chrome。Chrome 安装在自定义目录时，可通过 --browser-path 指定可执行文件。使用 --headed 可查看采集窗口。
 
 旧命令 python InfoCrawler-main/competitor_report.py 仍可使用。
 
@@ -35,7 +35,7 @@
 
     python -m amazon_competitor "computer desk" --ai-analysis --ai-extract
 
-两个 AI 选项可独立使用。卖点分析将采集的公开描述及属性发送到配置的模型接口。模型归并主题并返回证据编号，程序按有效编号计算 ASIN 覆盖数、引用原文。补采只在五点描述或商品属性缺失时发送对应的可见页面片段，程序核对原文后才写入结果，并在 JSON 中记录来源。模型分析失败时仍会生成规则版 Markdown，并返回非零退出码。
+两个 AI 选项可独立使用。卖点分析按批发送去重后的描述和属性，每批最多 14 条、正文共 1050 字符，每条最多 260 字符。跨批同义比较每次最多发送 8 个卖点名称。可重试的失败请求会单独拆小重试。若仍有标签对无法核实，Markdown 会保留已完成的 AI 分析和合并，标出未核实的部分，并返回非零退出码。覆盖数按原始证据和不同 ASIN 计算，报告引用采集原文。证据分析失败时会生成规则版 Markdown。补采只在五点描述或商品属性缺失时发送对应的可见页面片段，程序核对原文后才写入结果，并在 JSON 中记录来源。
 
 ## 目录
 
