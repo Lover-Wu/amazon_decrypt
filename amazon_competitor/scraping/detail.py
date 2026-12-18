@@ -306,6 +306,26 @@ class AmazonDetailCrawler:
             product_data.pop('price_note', None)
         product_data['product_details'] = self._extract_product_details()
         images, facts, description = extract_showcase(self.page)
+        try:
+            coupon = self.page.run_js("""
+                const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+                const nodes = document.querySelectorAll(
+                    '#couponFeature, #couponBadge, #vpcButton, [id^="couponText"], #promoPriceBlockMessage_feature_div, #coupon_feature_div, .couponBadge, #vpcButton_feature_div, [id^="couponBadge"]');
+                for (const el of nodes) {
+                    if (!visible(el)) continue;
+                    const text = (el.closest('label') || el).innerText.trim().split(String.fromCharCode(10)).join(' ');
+                    if (/coupon|save|off|%/i.test(text) && /[0-9]/.test(text)) return text.slice(0, 160);
+                }
+                if ([...nodes].some(el => visible(el) && /coupon/i.test(el.innerText))) return null;
+                return visible(document.querySelector('#corePrice_feature_div, #corePriceDisplay_desktop_feature_div')) &&
+                    document.readyState === 'complete' ? '' : null;
+            """)
+        except Exception:
+            coupon = None
+        if coupon is not None:
+            product_data["coupon"] = coupon
+            if coupon:
+                facts["优惠券"] = coupon
         if images:
             product_data["images"] = images
         if facts:

@@ -3,6 +3,7 @@ import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import {
   LayoutDashboard,
   ChartPie,
+  Radar,
   Search,
   Database,
   History,
@@ -34,6 +35,23 @@ import {
   type Report,
   type Task,
 } from "./model";
+import Monitor from "./Monitor.vue";
+const unread = ref(0);
+const monitorPage = ref<InstanceType<typeof Monitor>>();
+async function followSelection() {
+  const items = scope.value;
+  if (items.some((p) => p.demo)) {
+    error.value = "请先选择真实商品";
+    return;
+  }
+  if (new Set(items.map((p) => p.region || zip.value)).size > 1) {
+    error.value = "请按配送邮编分别添加监控";
+    return;
+  }
+  navigate("竞品监控");
+  await nextTick();
+  monitorPage.value?.addSelection(items);
+}
 import Market from "./Market.vue";
 import Dashboard from "./Dashboard.vue";
 import Catalog from "./Catalog.vue";
@@ -52,6 +70,7 @@ const menu = [
   {
     group: "研究工具",
     items: [
+      ["竞品监控", Radar],
       ["AI 分析", Sparkles],
       ["调研历史", History],
       ["任务中心", ListChecks],
@@ -363,6 +382,7 @@ let timer: number;
 async function tick() {
   try {
     const activity = await api("activity");
+    unread.value = activity.unread || 0;
     const done = progress.value && !activity.progress.research;
     online.value = true;
     progress.value = activity.progress.research || "";
@@ -438,7 +458,8 @@ onUnmounted(() => clearTimeout(timer));
               @click="go(name)"
             >
               <component :is="icon" /><span>{{ name }}</span
-              ><small v-if="name === '我的收藏'">{{ saved.length }}</small>
+              ><small v-if="name === '我的收藏'">{{ saved.length }}</small
+              ><small v-if="name === '竞品监控' && unread">{{ unread }}</small>
             </button>
           </template>
         </section>
@@ -472,6 +493,13 @@ onUnmounted(() => clearTimeout(timer));
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Monitor
+          ref="monitorPage"
+          v-if="screen === '竞品监控'"
+          :zip="zip"
+          @unread="unread = $event"
+          @detail="detail"
+        />
         <Market v-show="screen === '市场大盘'" @detail="detail" />
         <Dashboard
           v-if="screen === '调研概览'"
@@ -584,6 +612,7 @@ onUnmounted(() => clearTimeout(timer));
             @favorite="favorite"
             @select="pick"
             @details="detail"
+            @monitor="followSelection"
             @analyze="analyze(scope)"
             @export="output"
           />

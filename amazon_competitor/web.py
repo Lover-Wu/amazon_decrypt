@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import WEB_PRODUCT_LIMIT
+from .monitor import Monitor
 from .web_state import WorkspaceState
 
 
@@ -129,7 +130,7 @@ class ResearchService:
     def send_json(self, status, value):
         return JSONResponse(value, status_code=status)
 
-    def handle_research(self, payload, resume_id=None):
+    def handle_research(self, payload, resume_id=None, monitoring=False):
         from .scraping.collection import ResearchPaused
         if not self.collection_lock.acquire(blocking=False):
             return self.send_json(409, {"error": "已有调研任务运行，请等待完成后再试"})
@@ -137,13 +138,14 @@ class ResearchService:
             saved = self.library.resume(resume_id) if resume_id else {}
             if saved:
                 payload = saved["request"]
+                monitoring = payload.get("monitoring", False)
             asins = parse_batch(payload["asins"]) if payload.get("asins") is not None else None
             query, asin = (f"批量采集 · {len(asins)} 件", None) if asins else parse_query(payload.get("query"))
             postal_code = parse_postal_code(payload.get("postal_code", ""))
             product_limit = len(asins) if asins else payload.get("product_limit", 10)
             if type(product_limit) is not int or not 1 <= product_limit <= WEB_PRODUCT_LIMIT:
                 raise ValueError(f"采集数量须为 1 到 {WEB_PRODUCT_LIMIT} 件的整数")
-            request = dict(query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
+            request = dict(monitoring=monitoring, query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
                            auto_analyze=payload.get("auto_analyze") is True)
             job = resume_id or self.library.task(query, postal_code, 1 if asin else product_limit, request)
         except ValueError as exc:
@@ -201,10 +203,16 @@ class ResearchService:
                 report["search_note"] = search_note
             if any(item.get("title") or item.get("search_title") for item in report["products"]):
                 try:
-                    report = self.workspace.save_report(report)
-                    self.library.archive(report, "实时采集")
+                    if monitoring:
+                        report["workspace_id"] = uuid4().hex
+                        self.library.archive(report, "竞品监控")
+                    else:
+                        report = self.workspace.save_report(report)
+                        self.library.archive(report, "实时采集")
                 except OSError:
                     report["workspace_note"] = "采集已完成，最近调研未能保存到本机"
+            if monitoring:
+                self.monitor.record(postal_code, asins, report)
         except ResearchPaused:
             status = "已暂停"
             progress("已暂停，采集断点已保存")
@@ -275,7 +283,8 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     library.migrate(path.parent)
     state = WorkspaceState(path)
     service = ResearchService(state, library, browser_path, headed)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    monitor = service.monitor = Monitor(library, service)
+    app = FastAPI(lifespan=monitor.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     dist = ASSETS.parents[1] / "frontend" / "dist"
 
     @app.middleware("http")
@@ -309,7 +318,11 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
 
     @app.get("/api/activity")
     def activity():
-        return state.activity()
+        return {**state.activity(), "unread": monitor.unread()}
+
+    @app.get("/api/monitor")
+    def watch_list():
+        return monitor.view()
 
     @app.get("/api/workspace")
     def workspace():
@@ -349,6 +362,8 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "monitor":
+                return await run_in_threadpool(monitor.action, data)
             if action in ("pause", "resume"):
                 job = data.get("job")
                 if not isinstance(job, str) or not re.fullmatch("[a-f0-9]{32}", job):

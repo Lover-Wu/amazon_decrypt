@@ -9,6 +9,7 @@ defineEmits<{
   select: [Product];
   details: [Product[]];
   analyze: [];
+  monitor: [];
   export: [string];
 }>();
 const advanced = ref(false);
@@ -44,6 +45,7 @@ defineExpose({ page });
         >
           对比 ({{ selected.length }})
         </button>
+        <button v-if="selected.length" @click="$emit('monitor')">加入监控</button>
         <button :disabled="!items.length" @click="$emit('analyze')"><Sparkles />AI 分析</button>
         <button :disabled="!items.length" @click="$emit('export', 'excel')"><Download />Excel</button>
         <button :disabled="!items.length" @click="$emit('export', 'json')">JSON</button>
@@ -120,19 +122,20 @@ defineExpose({ page });
                   alt=""
                 /><Box v-else />
                 <div>
-                  <b :title="productTitle(p)">{{ productTitle(p) }}</b
-                  ><small>{{ p.asin }} · {{ p.region || "默认地区" }}</small>
+                  <b :title="productTitle(p)">{{ productTitle(p) }}</b><small
+                    >{{ p.asin }} · {{ p.region || "默认地区" }}</small
+                  >
                 </div>
               </button>
             </td>
             <td>
-              <strong>{{ p.price || "—" }}</strong
-              ><small>{{ p.price_source || p.price_note }}</small>
+              <strong>{{ p.price || "—" }}</strong><small>{{ p.price_source || p.price_note }}</small>
             </td>
             <td>{{ p.rating ?? "—" }}</td>
             <td>
-              <small v-for="count in counts(p)" :key="String(count)">{{ count }}</small
-              >{{ counts(p).length ? "" : "—" }}
+              <small v-for="count in counts(p)" :key="String(count)">{{ count }}</small>{{
+                counts(p).length ? "" : "—"
+              }}
             </td>
             <td>
               <template v-if="p.sales_ranks?.length"
