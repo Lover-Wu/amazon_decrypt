@@ -4,6 +4,7 @@ import { priceNumber, productTitle, searchText } from "./shared.js";
 export type Product = {
   asin: string;
   parent_asin?: string;
+  seller_id?: string;
   variants?: { asin: string; options: Record<string, string>; price?: string; current?: boolean }[];
   title?: string;
   search_title?: string;

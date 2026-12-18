@@ -30,3 +30,33 @@ test("重复标题词按商品统计，缺失价格不当作零", () => {
   assert.equal(groups[0].count, 2);
   assert.equal(groups[0].price, 20);
 });
+
+import { competition, offers } from "../src/business.js";
+test("样本门槛和卖家集中度", () => {
+  const rows = [
+    { market: "x", seller: "a", reviews: 20 },
+    { market: "x", seller: "a", reviews: 100 },
+    { market: "x", seller: "b", reviews: 80 },
+  ];
+  assert.equal(competition(rows.slice(0, 2)).value, null);
+  assert.equal(competition(rows).median, 80);
+  assert.equal(competition(rows).value, 53);
+  assert.equal(competition(rows.map((r) => ({ ...r, seller: "" }))).value, null);
+});
+test("参考供应商按起订量比较预算", () => {
+  const items = [
+    { id: "a", title: "Bluetooth headphones Black" },
+    { id: "b", title: "Bluetooth headphones white" },
+    { id: "c", title: "Kitchen Sink" },
+  ];
+  const quotes = [
+    { product: "a", price: 8, freight: 1, moq: 200 },
+    { product: "b", price: 9, freight: 2, moq: 100 },
+    { product: "c", price: 1, freight: 1, moq: 1 },
+  ];
+  const result = offers(items[0], items, quotes, 100);
+  assert.equal(result.length, 2);
+  assert.equal(result[0].budget, 1100);
+  assert.equal(result[0].direct, false);
+  assert.equal(result[1].budget, 1800);
+});

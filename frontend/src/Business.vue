@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from "vue";
+import { nextTick, computed, ref, onMounted, watch } from "vue";
 import { Sparkles, ArrowRight, Download, Upload } from "lucide-vue-next";
-import { aliases, library, api, key, dateText, type Product } from "./model";
+import { reload, aliases, library, api, key, dateText, type Product } from "./model";
 import { searchText, priceNumber, productTitle } from "./shared.js";
-import { aggregate, calculate, fields, recent, score, words } from "./business.js";
+import { competition, offers, aggregate, calculate, fields, recent, score, words } from "./business.js";
 type Item = {
   id: string;
   asin: string;
@@ -16,10 +16,16 @@ type Item = {
   rating: number | null;
   reviews: number | null;
   demand: number | null;
+  url?: string;
+  listed?: string;
+  location_note?: string;
+  keyword?: string;
+  store?: string;
   original?: Product;
   updated?: string;
 };
 type Quote = {
+  tags?: string;
   product: string;
   name: string;
   price: number;
@@ -30,6 +36,8 @@ type Quote = {
 };
 type Costs = Record<string, number | string>;
 type Report = {
+  sections?: Record<string, string>;
+  context?: Record<string, any>;
   separate_metrics?: boolean;
   summary: string;
   model: string;
@@ -41,7 +49,7 @@ const props = defineProps<{ zip: string }>();
 defineEmits<{ detail: [Product[]] }>();
 const data = ref<Data>({ external: [], costs: {}, quotes: [], reports: [] });
 const tab = ref("智能选品"),
-  tabs = ["智能选品", "利润测算", "店铺研究", "关键词研究", "供应链", "多平台导入"];
+  tabs = ["智能选品", "多站采集", "利润测算", "店铺研究", "关键词研究", "供应链", "多平台导入"];
 const market = ref(""),
   region = ref(props.zip || "36003"),
   search = ref(""),
@@ -79,6 +87,7 @@ const all = computed<Item[]>(() => [
         region: p.region || "",
         market: p.market || "Amazon US",
         title: productTitle(p),
+        keyword: library.value.batches.find((b) => b.id === p.batch)?.keyword,
         seller: String(f["卖家"] || ""),
         brand: String(f["品牌店铺"] || ""),
         rating: p.rating ?? null,
@@ -99,7 +108,7 @@ const scope = computed(() => {
   return all.value.filter((p) => {
     if ((market.value && market.value !== p.market) || (region.value && region.value !== p.region))
       return false;
-    const text = searchText([p.asin, p.seller, p.title, p.brand].join(" "));
+    const text = searchText([p.asin, p.seller, p.title, p.brand, p.keyword].join(" "));
     return !term || alternatives.some((parts) => parts.every((w) => text.includes(w)));
   });
 });
@@ -111,6 +120,7 @@ const rows = computed(() =>
     })
     .filter(
       (p) =>
+        (!batch.value.length || batch.value.includes(p.asin)) &&
         (!seller.value || JSON.stringify([p.market, p.seller]) === seller.value) &&
         (!phrase.value || words(p.title, length.value).includes(phrase.value)) &&
         (minRating.value === "" || (p.rating ?? -1) >= Number(minRating.value)) &&
@@ -127,13 +137,95 @@ const rows = computed(() =>
             : (b.score ?? -1) - (a.score ?? -1),
     ),
 );
-const stores = computed(() =>
-  aggregate(scope.value, (p: Item) => (p.seller ? [JSON.stringify([p.market, p.seller])] : [])),
+const sampled = computed(() =>
+  scope.value.filter((p) => !batch.value.length || batch.value.includes(p.asin)),
 );
-const terms = computed(() => aggregate(scope.value, (p: Item) => words(p.title, length.value)));
+const stores = computed(() =>
+  aggregate(sampled.value, (p: Item) => (p.seller ? [JSON.stringify([p.market, p.seller])] : [])),
+);
+const terms = computed(() => aggregate(sampled.value, (p: Item) => words(p.title, length.value)));
 const groups = computed(() => (tab.value === "店铺研究" ? stores.value : terms.value));
 const current = computed(() => scope.value.find((p) => p.id === target.value));
 const result = computed(() => calculate(sale.value, cost.value));
+const usePage = ref(false);
+const channel = ref("Amazon US"),
+  storeInput = ref(""),
+  keyword = ref(""),
+  postal = ref(props.zip || "36003"),
+  limit = ref(5);
+const batch = ref<string[]>([]),
+  quantity = ref(100);
+const matching = computed(() => offers(current.value, all.value, data.value.quotes, quantity.value));
+const pressure = computed(() => competition(sampled.value));
+const lastRun = ref("");
+async function collect() {
+  busy.value = "collect";
+  message.value = error.value = "";
+  try {
+    const res = await api("channels", {
+      market: channel.value,
+      query: keyword.value,
+      store: storeInput.value,
+      region: postal.value,
+      limit: limit.value,
+      page_region: channel.value === "Walmart" && usePage.value,
+    });
+    if (res.paused) {
+      message.value = "任务已暂停，可在任务中心续采";
+      return;
+    }
+    await Promise.all([reload(), refresh()]);
+    market.value = channel.value;
+    region.value = res.region;
+    search.value = "";
+    clear();
+    await nextTick();
+    batch.value = res.codes;
+    lastRun.value =
+      channel.value + " · " + (keyword.value || "店铺商品") + " · " + res.total + " 件 · " + res.note;
+    tab.value = "智能选品";
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    busy.value = "";
+  }
+}
+function shop(p: Item) {
+  channel.value = p.market;
+  storeInput.value = p.market === "Amazon US" ? p.original?.seller_id || "" : p.store || p.seller;
+  postal.value = p.region || postal.value;
+  keyword.value = "";
+  tab.value = "多站采集";
+}
+function exportReport(r: Report) {
+  const lines = [
+    "选品研究报告",
+    dateText(r.created) + " · " + r.model,
+    r.context ? JSON.stringify(r.context) : "",
+    ...r.items.map((p) =>
+      [
+        p.market,
+        p.region,
+        p.asin,
+        p.title,
+        money(p.price),
+        "评分 " + (p.rating ?? "—"),
+        "利润 " + money(p.profit),
+      ].join(" · "),
+    ),
+    "选品结论",
+    r.summary,
+    ...Object.entries(r.sections || {}).flat(),
+  ];
+  const href = URL.createObjectURL(
+    new Blob(["\ufeff" + lines.join("\r\n\r\n")], { type: "text/plain;charset=utf-8" }),
+  );
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = "品研-选品研究报告.txt";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
 const quotes = computed(() =>
   data.value.quotes
     .filter((q) => q.product === target.value)
@@ -144,6 +236,7 @@ const page = ref(1);
 const count = computed(() => (tab.value === "智能选品" ? rows.value.length : groups.value.length));
 const start = computed(() => (page.value - 1) * 20);
 function clear() {
+  batch.value = [];
   seller.value = phrase.value = "";
   minRating.value = maxPrice.value = minMargin.value = "";
   order.value = "score";
@@ -154,7 +247,9 @@ function choose(p: Item, t: string) {
   tab.value = t;
 }
 function drill(name: string) {
+  const keep = batch.value;
   clear();
+  batch.value = keep;
   if (tab.value === "店铺研究") seller.value = name;
   else phrase.value = name;
   tab.value = "智能选品";
@@ -215,7 +310,7 @@ async function act(action: string, payload: object = {}) {
       message.value = "已导入 " + res.total + " 件商品，已清除地区和平台筛选。";
     } else
       message.value =
-        action === "analyze" ? "已生成选品建议" : action === "remove" ? "已移除报价" : "已保存到本机";
+        action === "analyze" ? "已生成选品研究报告" : action === "remove" ? "已移除报价" : "已保存到本机";
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -248,7 +343,22 @@ function analyze() {
       profit: p.profit == null ? null : +p.profit.toFixed(2),
       margin: p.margin == null ? null : +p.margin.toFixed(2),
     }));
-  void act("analyze", { items });
+  void act("analyze", {
+    items,
+    context: {
+      关键词: search.value || phrase.value || (batch.value.length ? keyword.value : ""),
+      平台: market.value || "多平台",
+      地区: region.value || "全部",
+      样本量: rows.value.length,
+      竞争参考: competition(rows.value).label,
+      评价数中位数: competition(rows.value).median,
+      采购数量: quantity.value,
+      候选到仓报价: items.map((p) => {
+        const quote = offers(p, all.value, data.value.quotes, quantity.value).find((q) => q.direct);
+        return { 编号: p.asin, 单件美元: quote?.unit ?? null, 起订量: quote?.moq ?? null };
+      }),
+    },
+  });
 }
 function adopt(q: Quote) {
   cost.value.purchase = q.price;
@@ -281,13 +391,13 @@ onMounted(async () => {
         :disabled="!selected.length || !!busy"
         @click="analyze"
       >
-        <Sparkles />{{ busy === "analyze" ? "分析中…" : "AI 选品建议 · " + selected.length + "/5" }}
+        <Sparkles />{{ busy === "analyze" ? "分析中…" : "AI 研究报告 · " + selected.length + "/5" }}
       </button>
     </div>
     <div class="group tabs">
       <button v-for="t in tabs" :key="t" :class="{ active: tab === t }" @click="tab = t">{{ t }}</button>
     </div>
-    <div v-if="tab !== '多平台导入'" class="group filters top">
+    <div v-if="tab !== '多平台导入' && tab !== '多站采集'" class="group filters top">
       <select aria-label="平台" v-model="market">
         <option value="">全部平台</option>
         <option v-for="m in markets" :key="m">{{ m }}</option>
@@ -297,13 +407,61 @@ onMounted(async () => {
         <option v-for="r in regions" :key="r" :value="r">美国 · {{ r }}</option>
       </select>
       <input type="search" placeholder="输入中文商品名、品牌、卖家或编号" v-model="search" />
-      <small>{{ scope.length }} 条样本 · {{ stores.length }} 家已识别店铺</small>
+      <small>{{ sampled.length }} 条样本 · {{ stores.length }} 家已识别店铺</small>
     </div>
     <p class="alert" v-if="error">{{ error }}</p>
     <p v-if="message" class="notice">{{ message }}</p>
-    <template v-if="tab === '智能选品'">
-      <details v-if="report" class="card" :open="message === '已生成选品建议'">
-        <summary>AI 选品记录 · {{ dateText(report.created) }} · {{ report.items.length }} 件</summary>
+    <form v-if="tab === '多站采集'" class="card" @submit.prevent="collect">
+      <h2>采集商品或店铺</h2>
+      <p>关键词可用中文。填写卖家信息可限定店铺，留空则搜索全站。</p>
+      <fieldset :disabled="!!busy">
+        <div class="entry">
+          <label
+            >平台<select v-model="channel" @change="storeInput = ''">
+              <option>Amazon US</option>
+              <option>Walmart</option>
+              <option>eBay</option>
+            </select></label
+          >
+          <label>美国邮编<input required v-model.trim="postal" maxlength="5" pattern="[0-9]{5}" /></label>
+          <label>目标件数<input required type="number" min="1" max="30" v-model.number="limit" /></label>
+          <label
+            >商品关键词<input v-model.trim="keyword" placeholder="例如 蓝牙耳机" maxlength="120"
+          /></label>
+        </div>
+        <label
+          >卖家主页或编号（可选）<input
+            class="product"
+            v-model.trim="storeInput"
+            :placeholder="
+              channel === 'Amazon US'
+                ? 'Amazon 卖家 ID 或含 seller、me 的链接'
+                : channel === 'Walmart'
+                  ? '数字编号或 /seller/ 链接'
+                  : '卖家用户名或 /usr/ 链接'
+            "
+        /></label>
+        <p v-if="channel === 'Walmart'">
+          <label
+            ><input v-model="usePage" type="checkbox" /> 使用 Walmart
+            页面当前地区，按页面实际邮编单独保存</label
+          >
+        </p>
+        <button class="primary" :disabled="!keyword && !storeInput">
+          {{ busy === "collect" ? "正在采集…" : "开始采集" }}
+        </button>
+      </fieldset>
+      <p>
+        Amazon 读取详情。eBay 和 Walmart 读取公开列表，最多取当前结果页可识别商品。Walmart
+        仅按附近门店核对地区，自提门店不代表送货地址。
+      </p>
+    </form>
+    <template v-else-if="tab === '智能选品'">
+      <div class="notice row wrap" v-if="batch.length">
+        {{ lastRun }}<button @click="clear">显示本地区全部商品</button>
+      </div>
+      <details v-if="report" class="card" :open="message === '已生成选品研究报告'">
+        <summary>AI 研究报告 · {{ dateText(report.created) }} · {{ report.items.length }} 件</summary>
         <select v-model.number="reportIndex">
           <option v-for="(r, i) in data.reports" :key="i" :value="i">
             {{ dateText(r.created) }} · {{ r.model }}
@@ -319,7 +477,22 @@ onMounted(async () => {
           <summary>旧版模型记录可能存在报价或推断偏差，点击查看原文</summary>
           <div class="advice">{{ report.summary }}</div>
         </details>
-        <div v-else class="advice">{{ report.summary }}</div>
+        <template v-else>
+          <div class="row wrap">
+            <h3>选品结论</h3>
+            <button class="link" @click="exportReport(report)"><Download />下载报告</button>
+          </div>
+          <small v-if="report.context"
+            >{{ report.context.关键词 }} · {{ report.context.样本量 }} 条样本 · 竞争参考
+            {{ report.context.竞争参考 }}</small
+          >
+          <div class="advice">{{ report.summary }}</div>
+          <small>模型根据有限样本归纳，产品功能、供货和利润需独立核实。</small>
+          <div v-for="(body, name) in report.sections" :key="name">
+            <h3>{{ name }}</h3>
+            <div class="advice">{{ body }}</div>
+          </div></template
+        >
       </details>
       <div class="card">
         <div class="row wrap">
@@ -389,16 +562,31 @@ onMounted(async () => {
                 </td>
                 <td>
                   <button v-if="p.original" class="link title" @click="$emit('detail', [p.original])">
-                    {{ p.title }}</button><b v-else>{{ p.title }}</b
+                    {{ p.title }}</button><a
+                    v-else-if="p.url"
+                    class="link title"
+                    :href="p.url"
+                    target="_blank"
+                    rel="noreferrer"
+                    >{{ p.title }} ↗</a
+                  ><b v-else>{{ p.title }}</b
                   ><small
                     >{{ p.market }} · {{ p.asin }} · {{ p.region || "未设邮编" }} ·
                     {{ p.seller || "卖家未知" }}</small
                   >
+                  <small v-if="p.location_note">{{ p.location_note }}</small>
+                  <button
+                    class="link"
+                    v-if="p.original?.seller_id || (p.url && (p.store || (p.market === 'eBay' && p.seller)))"
+                    @click="shop(p)"
+                  >
+                    采集该店
+                  </button>
                 </td>
                 <td>
                   <span class="tag">{{ p.score ?? "—" }}</span>
                 </td>
-                <td>{{ money(p.price) }}</td>
+                <td>{{ p.price == null && p.listed ? p.listed : money(p.price) }}</td>
                 <td>
                   {{ p.demand?.toLocaleString() ?? "—" }}{{ p.original && p.demand != null ? "+" : "" }}
                 </td>
@@ -471,6 +659,13 @@ onMounted(async () => {
         ><form class="card" @submit.prevent="act('quote', { ...quote, product: target })">
           <h2>供应商报价</h2>
           <p>同一商品下，同名供应商再次保存将更新报价。采购预算按起订量和单件到仓成本估算。</p>
+          <label
+            >供货关键词<input
+              class="product"
+              v-model.trim="quote.tags"
+              placeholder="可填型号、品类或短语，逗号分隔"
+              maxlength="180"
+          /></label>
           <label>供应商名称<input required v-model.trim="quote.name" maxlength="80" /></label>
           <div class="entry">
             <label
@@ -493,6 +688,25 @@ onMounted(async () => {
           <button class="primary" :disabled="!!busy">保存报价</button>
         </form>
         <div class="card">
+          <div class="row wrap">
+            <h2>供应商匹配</h2>
+            <label>采购件数 <input type="number" min="1" v-model.number="quantity" /></label>
+          </div>
+          <p>
+            根据供货关键词或两个以上共同标题词匹配已有报价，按满足起订量的采购总额排序。相似款需向供应商确认规格和报价。
+          </p>
+          <div v-for="q in matching" :key="q.product + q.name" class="row wrap offer">
+            <div>
+              <b>{{ q.name }}</b><small>{{ q.source }} · {{ q.reason }} · {{ q.days }} 天</small>
+            </div>
+            <div>
+              {{ money(q.unit) }} / 件 · 实购 {{ q.amount }} 件<small
+                >采购总额 {{ money(q.budget) }} · 比最低多 {{ money(q.budget - matching[0].budget) }}</small
+              >
+            </div>
+            <button @click="adopt(q)">{{ q.direct ? "代入测算" : "按参考价试算" }}</button>
+          </div>
+          <p v-if="!matching.length">暂无可匹配的报价，请录入供应商和供货关键词。</p>
           <h2>到仓成本比价 · {{ quotes.length }} 家</h2>
           <div class="row wrap offer" v-for="q in quotes" :key="q.name">
             <div>
@@ -510,7 +724,14 @@ onMounted(async () => {
               ><button
                 class="link"
                 @click="
-                  quote = { name: q.name, price: q.price, freight: q.freight, moq: q.moq, days: q.days }
+                  quote = {
+                    tags: q.tags || '',
+                    name: q.name,
+                    price: q.price,
+                    freight: q.freight,
+                    moq: q.moq,
+                    days: q.days,
+                  }
                 "
               >
                 编辑</button
@@ -572,6 +793,20 @@ onMounted(async () => {
         }}
         点击一行可查看对应商品。
       </p>
+      <div v-if="tab === '关键词研究'" class="notice">
+        <b
+          >当前样本竞争参考 · {{ pressure.label }}
+          {{ pressure.value == null ? "" : pressure.value + " / 100" }}</b
+        >
+        <p>
+          评价数中位数 {{ pressure.median ?? "—" }} · 头部卖家占比 {{ percent(pressure.share) }} · 可识别卖家
+          {{ pressure.known }} 条
+        </p>
+        <small
+          >评价门槛占 70%（按对数，1 万封顶），最大卖家在已知卖家样本中的商品占比占 30%。至少 3
+          条有效评价数且卖家、评价覆盖均达一半才估算。建议限定单平台与同一邮编。</small
+        >
+      </div>
       <button
         class="row groupRow"
         v-for="g in groups.slice(start, start + 20)"
@@ -580,12 +815,13 @@ onMounted(async () => {
       >
         <div>
           <b>{{ tab === "店铺研究" ? JSON.parse(g.name).join(" · ") : g.name }}</b><small
-            >{{ g.count }} 条 · 覆盖 {{ percent((100 * g.count) / scope.length) }}</small
-          ><i :style="{ width: (100 * g.count) / scope.length + '%' }"></i>
+            >{{ g.count }} 条 · 覆盖 {{ percent((100 * g.count) / sampled.length) }}</small
+          ><i :style="{ width: (100 * g.count) / sampled.length + '%' }"></i>
         </div>
         <span>均价 {{ money(g.price) }}</span
         ><span>均分 {{ g.rating?.toFixed(2) ?? "—" }}</span
-        ><span v-if="tab === '关键词研究'">{{ g.sellers }} 家卖家</span><ArrowRight />
+        ><span v-if="tab === '关键词研究'">{{ g.sellers }} 家卖家 · {{ competition(g.rows).label }}</span
+        ><ArrowRight />
       </button>
       <p v-if="!groups.length">没有可统计的样本。</p>
     </section>
@@ -596,6 +832,16 @@ onMounted(async () => {
   </section>
 </template>
 <style scoped>
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.entry select {
+  width: 100%;
+  margin-top: 4px;
+}
 .tabs,
 .top,
 .card,

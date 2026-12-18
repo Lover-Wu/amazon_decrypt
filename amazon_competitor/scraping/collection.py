@@ -7,7 +7,7 @@ import re
 from shutil import which
 from socket import socket
 from time import monotonic, sleep
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from DrissionPage import ChromiumOptions, ChromiumPage
 from DrissionPage.errors import ElementLostError, NoRectError, PageDisconnectedError
@@ -196,7 +196,9 @@ def apply_delivery_zip(page, postal_code, *, initial_url=None, progress=None, ma
         raise CollectionError(f"Amazon 未确认配送邮编 {postal_code}")
 
 
-def search_url(keyword):
+def search_url(keyword, merchant=None):
+    if merchant:
+        return AMAZON_US + "/s?" + urlencode({"me": merchant, **({"k": keyword} if keyword else {})})
     return f"{AMAZON_US}/s?{urlencode({'k': keyword})}"
 
 
@@ -241,7 +243,8 @@ def keep_search_evidence(product):
 
 
 def collect_candidates(page, keyword, max_pages, report, *, first_page_ready=False, product_limit=PRODUCT_LIMIT, manual=None):
-    url = search_url(keyword)
+    merchant = report.get("merchant")
+    url = search_url(keyword, merchant)
     if first_page_ready:
         url = page.url
     visited_pages = set()
@@ -250,6 +253,8 @@ def collect_candidates(page, keyword, max_pages, report, *, first_page_ready=Fal
         if index or not first_page_ready:
             open_page(page, url, manual)
         visited_pages.add(url)
+        if merchant and parse_qs(urlsplit(page.url).query).get("me") != [merchant]:
+            raise CollectionError("店铺筛选条件已丢失，已停止采集")
         if urlsplit(page.url).path != "/s":
             raise CollectionError("Amazon 搜索已跳转到其他页面")
         if report.get("delivery") and not delivery_matches(page, report["delivery"]["postal_code"]):
@@ -331,7 +336,7 @@ def prepare_delivery(page, postal_code, landing, progress, capture, retries, man
 
 def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None, postal_code=None,
                    product_limit=PRODUCT_LIMIT, progress=None, capture=None, retries=0, manual=None,
-                   asins=None, candidates=None, processed=0, checkpoint=None):
+                   asins=None, candidates=None, processed=0, checkpoint=None, merchant=None):
     first_search_with_zip = bool(postal_code and not asin and not asins and not candidates)
     report = {
         "keyword": keyword,
@@ -346,8 +351,10 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
         if progress:
             progress(f"正在确认 Amazon 配送邮编 {postal_code}")
         report["delivery"] = {"postal_code": postal_code, "confirmed": False}
+        if merchant:
+            report["merchant"] = merchant
         try:
-            landing = search_url(keyword) if first_search_with_zip else None
+            landing = search_url(keyword, merchant) if first_search_with_zip else None
             if manual and (asins or candidates or asin):
                 landing = candidates[processed]["url"] if candidates and processed < len(candidates) else (
                     f"{AMAZON_US}/dp/{asins[0] if asins else asin}" if asins or asin else None)
@@ -440,6 +447,15 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
                 raise CollectionError("详情页缺少商品标题")
             product["title"] = title.text.strip()
             crawler.extract_current_details(product)
+            if manual:
+                link = page.ele("css:#sellerProfileTriggerId", timeout=0)
+                href = link.attr("href") if link else None
+                if isinstance(href, str):
+                    code = parse_qs(urlsplit(href).query).get("seller", [""])[0]
+                    if re.fullmatch(r"[A-Z0-9]{8,20}", code):
+                        product["seller_id"] = code
+                if merchant:
+                    product["store_source"] = merchant
             if postal_code and manual:
                 from ..reviews import read_reviews
                 product["public_reviews"] = read_reviews(page)
@@ -483,7 +499,7 @@ def default_chrome_path():
 
 def collect_with_browser(keyword, max_pages, extraction_model=None, *, browser_path=None, headed=False, asin=None,
                          postal_code=None, product_limit=PRODUCT_LIMIT, progress=None,
-                         profile=None, capture=None, retries=0, interactive=False, asins=None, candidates=None, processed=0, checkpoint=None):
+                         profile=None, capture=None, retries=0, interactive=False, asins=None, candidates=None, processed=0, checkpoint=None, merchant=None):
     minimize = interactive and not headed
     options = ChromiumOptions(read_file=False).headless(not (headed or interactive))
     if minimize:
@@ -510,7 +526,7 @@ def collect_with_browser(keyword, max_pages, extraction_model=None, *, browser_p
                 pass
         return collect_report(page, keyword, max_pages, extraction_model, asin=asin, postal_code=postal_code,
                               product_limit=product_limit, progress=progress, capture=capture, retries=retries, manual=manual,
-                              asins=asins, candidates=candidates, processed=processed, checkpoint=checkpoint)
+                              asins=asins, candidates=candidates, processed=processed, checkpoint=checkpoint, merchant=merchant)
     except ResearchPaused:
         raise
     except Exception:

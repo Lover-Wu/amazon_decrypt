@@ -143,13 +143,18 @@ class ResearchService:
                 payload = saved["request"]
                 monitoring = payload.get("monitoring", False)
                 reviewing = payload.get("reviewing", False)
+            merchant = payload.get("merchant")
+            if merchant and (not isinstance(merchant, str) or not re.fullmatch("[A-Z0-9]{8,20}", merchant)):
+                raise ValueError("Amazon 卖家编号不正确")
             asins = parse_batch(payload["asins"]) if payload.get("asins") is not None else None
             query, asin = (f"批量采集 · {len(asins)} 件", None) if asins else parse_query(payload.get("query"))
             postal_code = parse_postal_code(payload.get("postal_code", ""))
+            if merchant and (asin or asins or not postal_code):
+                raise ValueError("店铺调研需要美国邮编，不能与 ASIN 批量采集混用")
             product_limit = len(asins) if asins else payload.get("product_limit", 10)
             if type(product_limit) is not int or not 1 <= product_limit <= WEB_PRODUCT_LIMIT:
                 raise ValueError(f"采集数量须为 1 到 {WEB_PRODUCT_LIMIT} 件的整数")
-            request = dict(reviewing=reviewing, monitoring=monitoring, query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
+            request = dict(merchant=merchant, reviewing=reviewing, monitoring=monitoring, query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
                            auto_analyze=payload.get("auto_analyze") is True)
             job = resume_id or self.library.task(query, postal_code, 1 if asin else product_limit, request)
         except ValueError as exc:
@@ -179,7 +184,9 @@ class ResearchService:
             from .web_analysis import search_keyword
 
             aliases = json.loads((ASSETS / "search-terms.json").read_text(encoding="utf-8"))
-            if asin or asins:
+            if merchant and query == "店铺全部商品":
+                keyword, search_note = "", None
+            elif asin or asins:
                 keyword, search_note = query, None
             elif payload.get("translated") and saved:
                 keyword, search_note = payload["translated"], payload.get("translation_note")
@@ -192,7 +199,7 @@ class ResearchService:
                 product_limit=product_limit, progress=progress, retries=3, capture=capture, interactive=True,
                 profile=directory / ".research-browser_data" if postal_code else None,
                 asins=asins, checkpoint=checkpoint, candidates=saved.get("candidates"),
-                processed=saved.get("processed", 0),
+                processed=saved.get("processed", 0), merchant=merchant,
             )
             progress("调研已结束" if report.get("search_error") or report.get("detail_stop") else
                      f"调研完成 · 获取 {len(report['products'])} 件商品")
@@ -203,6 +210,8 @@ class ResearchService:
                 report["asins"] = asins
             if keyword != query:
                 report.update(keyword=query, search_keyword=keyword)
+            if merchant:
+                report["keyword"] = f"店铺 {merchant} · {query}"
             if search_note:
                 report["search_note"] = search_note
             self.reviews.save(report)
@@ -409,6 +418,9 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "channels":
+                from .channels import handle
+                return await run_in_threadpool(handle,service,data)
             if action == "business":
                 return await run_in_threadpool(business.handle, data)
             if action == "reviews":

@@ -68,3 +68,59 @@ export function words(title, size = 1) {
     .filter((a) => !a.some((w) => skip.has(w)))
     .map((a) => a.join(" "));
 }
+
+// A sample-level indicator, never a search-volume or sales estimate.
+export function competition(rows) {
+  const counts = rows
+    .map((p) => p.reviews)
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  const known = rows.filter((p) => p.seller);
+  const shops = new Map();
+  for (const p of known) {
+    const key = p.market + "/" + p.seller;
+    shops.set(key, (shops.get(key) || 0) + 1);
+  }
+  const n = counts.length,
+    median = n ? (counts[Math.floor(n / 2)] + counts[Math.floor((n - 1) / 2)]) / 2 : null;
+  const share = known.length ? (100 * Math.max(...shops.values())) / known.length : null;
+  const enough = rows.length >= 3 && n >= Math.max(3, rows.length / 2) && known.length >= rows.length / 2;
+  const value = enough ? Math.round(70 * Math.min(Math.log10(1 + median) / 4, 1) + 0.3 * share) : null;
+  return {
+    n,
+    median,
+    share,
+    known: known.length,
+    value,
+    label: value == null ? "样本不足" : value >= 70 ? "较高" : value >= 40 ? "中等" : "较低",
+  };
+}
+export function offers(current, all, quotes, qty) {
+  if (!current || !Number.isInteger(qty) || qty <= 0) return [];
+  const tokenize = (s) =>
+    new Set(words(s).filter((v) => !["new", "pack", "pro", "black", "white"].includes(v)));
+  const wanted = tokenize(current.title);
+  const out = [];
+  for (const q of quotes) {
+    const original = all.find((p) => p.id === q.product);
+    const direct = current.id === q.product;
+    const terms = tokenize((original?.title || "") + " " + (q.tags || ""));
+    const common = Array.from(wanted).filter((w) => terms.has(w));
+    const tagged = (q.tags || "")
+      .split(/[,，、]/)
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length >= 2 && current.title.toLowerCase().includes(t));
+    if (!direct && common.length < 2 && !tagged.length) continue;
+    const amount = Math.max(qty, q.moq);
+    out.push({
+      ...q,
+      source: original?.asin,
+      unit: q.price + q.freight,
+      amount,
+      budget: amount * (q.price + q.freight),
+      direct,
+      reason: direct ? "本品报价" : [...new Set([...tagged, ...common])].slice(0, 4).join(" · "),
+    });
+  }
+  return out.sort((a, b) => a.budget - b.budget || a.days - b.days);
+}
