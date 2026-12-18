@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   ChartPie,
   Radar,
+  Compass,
   MessagesSquare,
   Search,
   Database,
@@ -36,6 +37,7 @@ import {
   type Report,
   type Task,
 } from "./model";
+import Business from "./Business.vue";
 import Reviews from "./Reviews.vue";
 const reviewTarget = ref<Product>();
 function openReviews(p: Product) {
@@ -77,6 +79,7 @@ const menu = [
   {
     group: "研究工具",
     items: [
+      ["选品与经营", Compass],
       ["竞品监控", Radar],
       ["评论洞察", MessagesSquare],
       ["AI 分析", Sparkles],
@@ -503,15 +506,18 @@ onUnmounted(() => clearTimeout(timer));
               navigate(
                 progress || (busy && !thinking)
                   ? '任务中心'
-                  : aiProgress?.includes('评论情感')
-                    ? '评论洞察'
-                    : 'AI 分析',
+                  : aiProgress?.includes('选品建议')
+                    ? '选品与经营'
+                    : aiProgress?.includes('评论情感')
+                      ? '评论洞察'
+                      : 'AI 分析',
               )
             "
           >
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Business v-if="screen === '选品与经营'" :zip="zip" @detail="detail" />
         <Reviews
           v-if="screen === '评论洞察'"
           :target="reviewTarget"

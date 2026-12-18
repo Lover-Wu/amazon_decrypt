@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from . import WEB_PRODUCT_LIMIT
 from .monitor import Monitor
+from .business import Business, HEADERS
 from .reviews import Reviews, ModelError
 from .web_state import WorkspaceState
 
@@ -319,6 +320,7 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     library.migrate(path.parent)
     state = WorkspaceState(path)
     service = ResearchService(state, library, browser_path, headed)
+    business = Business(library, service)
     monitor = service.monitor = Monitor(library, service)
     app = FastAPI(lifespan=monitor.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     dist = ASSETS.parents[1] / "frontend" / "dist"
@@ -355,6 +357,15 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     @app.get("/api/activity")
     def activity():
         return {**state.activity(), "unread": monitor.unread()}
+
+    @app.get("/api/business")
+    def business_view():
+        return business.view()
+
+    @app.get("/api/business/template")
+    def business_template():
+        return Response(("\ufeff" + ",".join(HEADERS) + "\r\n").encode(), media_type="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=marketplaces.csv"})
 
     @app.get("/api/monitor")
     def watch_list():
@@ -398,6 +409,8 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "business":
+                return await run_in_threadpool(business.handle, data)
             if action == "reviews":
                 return await run_in_threadpool(service.handle_reviews, data)
             if action == "monitor":
