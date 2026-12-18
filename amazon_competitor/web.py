@@ -1,8 +1,13 @@
 """Local web workspace for Amazon US product research."""
 
 import argparse
-from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+import uvicorn
+
+from .library import Library, excel, validate_report
 import json
 from pathlib import Path
 import re
@@ -48,6 +53,45 @@ def parse_postal_code(value):
     return value.strip() or None
 
 
+def parse_batch(entries):
+    if not isinstance(entries, list) or not entries or len(entries) > 1000:
+        raise ValueError("请提供 ASIN 或 Amazon 商品链接列表")
+    unique = {}
+    for index, value in enumerate(entries, 1):
+        try:
+            _, code = parse_query(value)
+        except ValueError:
+            code = None
+        if not code:
+            raise ValueError(f"第 {index} 条不是有效的 ASIN 或 Amazon 美国站商品链接")
+        unique[code] = None
+    if len(unique) > WEB_PRODUCT_LIMIT:
+        raise ValueError(f"去重后每批最多 {WEB_PRODUCT_LIMIT} 件")
+    return list(unique)
+
+
+def read_batch_file(content):
+    from io import BytesIO
+    from zipfile import ZipFile
+    import csv
+    if content[:2] == b"PK":
+        from openpyxl import load_workbook
+        with ZipFile(BytesIO(content)) as archive:
+            if len(archive.infolist()) > 500 or sum(f.file_size for f in archive.infolist()) > 20_000_000:
+                raise ValueError("表格过大，请仅保留需要的商品编号")
+        workbook = load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)
+        try:
+            rows = list(workbook.active.iter_rows(max_row=1002, max_col=1, values_only=True))
+        finally:
+            workbook.close()
+    else:
+        rows = csv.reader(content.decode("utf-8-sig").splitlines())
+    values = [str(r[0]).strip() for r in rows if r and r[0] is not None and str(r[0]).strip()]
+    if values and values[0].lower() in ("asin", "商品编号", "商品链接", "链接", "url"):
+        values.pop(0)
+    return parse_batch(values)
+
+
 class ResearchScreenshots:
     def __init__(self, directory, progress):
         self.directory = directory
@@ -73,126 +117,84 @@ class ResearchScreenshots:
             self.progress("当前页面无法截图，继续处理原始问题")
 
 
-class ResearchHandler(BaseHTTPRequestHandler):
-    collection_lock = Lock()
-    analysis_lock = Lock()
-    workspace = WorkspaceState(WORKSPACE_FILE)
-
-    def __init__(self, *args, browser_path=None, headed=False, **kwargs):
+class ResearchService:
+    def __init__(self, workspace, library, browser_path=None, headed=False):
+        self.collection_lock = Lock()
+        self.analysis_lock = Lock()
+        self.workspace = workspace
+        self.library = library
         self.browser_path = browser_path
         self.headed = headed
-        super().__init__(*args, **kwargs)
-
-    def send_content(self, status, content_type, body):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type if content_type == "image/png" else f"{content_type}; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
 
     def send_json(self, status, value):
-        self.send_content(status, "application/json", json.dumps(value, ensure_ascii=False).encode("utf-8"))
+        return JSONResponse(value, status_code=status)
 
-    def do_GET(self):
-        path = urlsplit(self.path).path
-        if path in {"/api/workspace", "/api/activity"} or path.startswith("/api/screenshots/"):
-            if not self.is_local_request():
-                self.send_json(403, {"error": "请通过本机地址打开网页"})
-                return
-            if path == "/api/activity":
-                self.send_json(200, self.workspace.activity())
-                return
-            if path.startswith("/api/screenshots/"):
-                name = path.removeprefix("/api/screenshots/")
-                if re.fullmatch(r"(delivery|search|detail|browser)-[a-f0-9]{32}\.png", name):
-                    try:
-                        data = (self.workspace.path.parent / "screenshots" / name).read_bytes()
-                    except OSError:
-                        pass
-                    else:
-                        self.send_content(200, "image/png", data)
-                        return
-                self.send_error(404)
-                return
-            state = self.workspace.snapshot()
-            if state["progress"].get("research"):
-                state["steps"] = self.workspace.activity()["steps"]
-            self.send_json(200, {**state, "product_limit": WEB_PRODUCT_LIMIT})
-            return
-        asset = STATIC.get(path)
-        if not asset:
-            self.send_error(404)
-            return
-        filename, content_type = asset
-        self.send_content(200, content_type, (ASSETS / filename).read_bytes())
-
-    def is_local_request(self):
-        port = self.server.server_port
-        host = self.headers.get("Host")
-        return host in {f"127.0.0.1:{port}", f"localhost:{port}"} and self.headers.get("Origin") in (None, f"http://{host}")
-
-    def do_POST(self):
-        if self.path not in {"/api/research", "/api/analyze"}:
-            self.send_error(404)
-            return
-        if self.headers.get_content_type() != "application/json":
-            self.send_json(415, {"error": "请求须使用 JSON"})
-            return
-        if not self.is_local_request():
-            self.send_json(403, {"error": "请通过本机地址打开网页"})
-            return
+    def handle_research(self, payload, resume_id=None):
+        from .scraping.collection import ResearchPaused
+        if not self.collection_lock.acquire(blocking=False):
+            return self.send_json(409, {"error": "已有调研任务运行，请等待完成后再试"})
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            limit = 2 * 1024 * 1024 if self.path == "/api/analyze" else 16384
-            if not 0 < length <= limit:
-                raise ValueError("请求大小无效")
-            payload = json.loads(self.rfile.read(length))
-            if not isinstance(payload, dict):
-                raise ValueError("请求须为 JSON 对象")
-        except (ValueError, UnicodeError) as exc:
-            message = "请求内容不是有效的 JSON" if isinstance(exc, (json.JSONDecodeError, UnicodeError)) else str(exc)
-            self.send_json(400, {"error": message})
-            return
-        if self.path == "/api/analyze":
-            self.handle_analysis(payload)
-        else:
-            self.handle_research(payload)
-
-    def handle_research(self, payload):
-        try:
-            query, asin = parse_query(payload.get("query"))
+            saved = self.library.resume(resume_id) if resume_id else {}
+            if saved:
+                payload = saved["request"]
+            asins = parse_batch(payload["asins"]) if payload.get("asins") is not None else None
+            query, asin = (f"批量采集 · {len(asins)} 件", None) if asins else parse_query(payload.get("query"))
             postal_code = parse_postal_code(payload.get("postal_code", ""))
-            product_limit = payload.get("product_limit", 10)
+            product_limit = len(asins) if asins else payload.get("product_limit", 10)
             if type(product_limit) is not int or not 1 <= product_limit <= WEB_PRODUCT_LIMIT:
                 raise ValueError(f"采集数量须为 1 到 {WEB_PRODUCT_LIMIT} 件的整数")
+            request = dict(query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
+                           auto_analyze=payload.get("auto_analyze") is True)
+            job = resume_id or self.library.task(query, postal_code, 1 if asin else product_limit, request)
         except ValueError as exc:
-            self.send_json(400, {"error": str(exc)})
-            return
-        if not self.collection_lock.acquire(blocking=False):
-            self.send_json(409, {"error": "已有调研任务运行，请等待完成后再试"})
-            return
-        progress = partial(self.workspace.set_progress, "research")
+            self.collection_lock.release()
+            return self.send_json(400, {"error": str(exc)})
+        except Exception:
+            self.collection_lock.release()
+            raise
+
+        steps = saved.get("steps", [])
+        def progress(message):
+            steps.append(message)
+            self.workspace.set_progress("research", message)
+            self.library.update(job, steps)
+
+        def checkpoint(products, count):
+            if self.library.checkpoint(job, products, count) and count < len(products):
+                raise ResearchPaused()
+
+        status, batch = "失败", None
         directory = self.workspace.path.parent
         capture = ResearchScreenshots(directory / "screenshots", progress)
         try:
-            progress("正在准备 Amazon 搜索")
+            capture.names = saved.get("screenshots", [])
+            progress(f"从断点继续 · 已处理 {saved['processed']} 件" if saved else "正在准备 Amazon 搜索")
             from .scraping.collection import collect_with_browser
             from .web_analysis import search_keyword
 
             aliases = json.loads((ASSETS / "search-terms.json").read_text(encoding="utf-8"))
-            keyword, search_note = (query, None) if asin else search_keyword(query, aliases)
+            if asin or asins:
+                keyword, search_note = query, None
+            elif payload.get("translated") and saved:
+                keyword, search_note = payload["translated"], payload.get("translation_note")
+            else:
+                keyword, search_note = search_keyword(query, aliases)
+                self.library.save_translation(job, keyword, search_note)
             report = collect_with_browser(
                 keyword, max(3, (product_limit + 23) // 24 + 1),
                 browser_path=self.browser_path, headed=self.headed, asin=asin, postal_code=postal_code,
                 product_limit=product_limit, progress=progress, retries=3, capture=capture, interactive=True,
                 profile=directory / ".research-browser_data" if postal_code else None,
+                asins=asins, checkpoint=checkpoint, candidates=saved.get("candidates"),
+                processed=saved.get("processed", 0),
             )
             progress("调研已结束" if report.get("search_error") or report.get("detail_stop") else
                      f"调研完成 · 获取 {len(report['products'])} 件商品")
-            report["steps"] = self.workspace.activity()["steps"]
+            report["steps"] = steps
             report["screenshots"] = capture.names
+            report["auto_analyze"] = request["auto_analyze"]
+            if asins:
+                report["asins"] = asins
             if keyword != query:
                 report.update(keyword=query, search_keyword=keyword)
             if search_note:
@@ -200,24 +202,41 @@ class ResearchHandler(BaseHTTPRequestHandler):
             if any(item.get("title") or item.get("search_title") for item in report["products"]):
                 try:
                     report = self.workspace.save_report(report)
+                    self.library.archive(report, "实时采集")
                 except OSError:
                     report["workspace_note"] = "采集已完成，最近调研未能保存到本机"
+        except ResearchPaused:
+            status = "已暂停"
+            progress("已暂停，采集断点已保存")
+            return self.send_json(200, {"paused": True, "job": job, "steps": steps})
         except ImportError:
-            self.send_json(503, {"error": "请先运行 python -m pip install -r requirements.txt"})
+            return self.send_json(503, {"error": "请先运行 python -m pip install -r requirements.txt"})
         except Exception as exc:
-            self.log_error("Amazon collection failed: %s", exc)
-            self.send_json(502, {"error": "采集启动或运行失败，请检查 Chrome 和网络，或导入已有报告",
+            print("采集异常", type(exc).__name__)
+            return self.send_json(502, {"error": "采集启动或运行失败，请检查 Chrome 和网络，或导入已有报告",
                                  "steps": self.workspace.activity()["steps"], "screenshots": capture.names})
         else:
-            self.send_json(200, report)
+            batch = report.get("workspace_id")
+            if batch:
+                status = "部分完成" if report.get("search_error") or report.get("detail_stop") or any(
+                    p.get("status") != "collected" for p in report["products"]) else "已完成"
+            if report.get("detail_stop"):
+                status = "采集中断"
+            elif not batch and report["products"]:
+                status = "全部失败"
+            if report.get("search_error") or report.get("detail_stop"):
+                progress(report.get("search_error") or report["detail_stop"])
+            return self.send_json(200, report)
         finally:
-            self.workspace.set_progress("research")
-            self.collection_lock.release()
+            try:
+                self.library.update(job, steps, status, batch, capture.names)
+            finally:
+                self.workspace.set_progress("research")
+                self.collection_lock.release()
 
     def handle_analysis(self, payload):
         if not self.analysis_lock.acquire(blocking=False):
-            self.send_json(409, {"error": "已有模型分析正在运行，请稍后再试"})
-            return
+            return self.send_json(409, {"error": "已有模型分析正在运行，请稍后再试"})
         try:
             self.workspace.set_progress("analysis", "模型正在生成中文对比")
             from .model.client import ModelError
@@ -226,9 +245,9 @@ class ResearchHandler(BaseHTTPRequestHandler):
             try:
                 result = analyze_products(payload, progress=lambda message: self.workspace.set_progress("analysis", message))
             except ValueError as exc:
-                self.send_json(400, {"error": str(exc)})
+                return self.send_json(400, {"error": str(exc)})
             except ModelError as exc:
-                self.send_json(502, {"error": str(exc)})
+                return self.send_json(502, {"error": str(exc)})
             else:
                 workspace_id = payload.get("workspace_id")
                 if isinstance(workspace_id, str) and workspace_id:
@@ -237,15 +256,135 @@ class ResearchHandler(BaseHTTPRequestHandler):
                         self.workspace.save_analysis(workspace_id, result, asins)
                     except OSError:
                         result["workspace_note"] = "分析已完成，结果未能保存到本机"
-                self.send_json(200, result)
+                self.library.add_analysis(workspace_id if isinstance(workspace_id, str) else None,
+                                          str(payload.get("question") or "")[:500],
+                                          {**result, "asins": [p["asin"] for p in payload["products"]]})
+                return self.send_json(200, result)
         except ImportError:
-            self.send_json(503, {"error": "请先运行 python -m pip install -r requirements.txt"})
+            return self.send_json(503, {"error": "请先运行 python -m pip install -r requirements.txt"})
         except Exception as exc:
-            self.log_error("Model analysis failed: %s", type(exc).__name__)
-            self.send_json(502, {"error": "模型分析暂时无法完成"})
+            print("分析异常", type(exc).__name__)
+            return self.send_json(502, {"error": "模型分析暂时无法完成"})
         finally:
             self.workspace.set_progress("analysis")
             self.analysis_lock.release()
+
+
+def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
+    library = Library(path.parent / "pinyan.db")
+    library.migrate(path.parent)
+    state = WorkspaceState(path)
+    service = ResearchService(state, library, browser_path, headed)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    dist = ASSETS.parents[1] / "frontend" / "dist"
+
+    @app.middleware("http")
+    async def local(request: Request, call_next):
+        host = request.headers.get("host")
+        port = request.scope["server"][1]
+        if host not in {f"localhost:{port}", f"127.0.0.1:{port}"} or request.headers.get("origin") not in (
+                None, f"http://{host}"):
+            return JSONResponse({"error": "请通过本机访问"}, status_code=403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
+
+    @app.get("/api/library")
+    def overview():
+        return library.overview()
+
+    @app.get("/api/reports/{ident}")
+    def history(ident: str):
+        return library.report(ident) or JSONResponse({"error": "未找到调研"}, status_code=404)
+
+    @app.get("/api/prices/{asin}")
+    def prices(asin: str, region: str = "", market: str = "Amazon US"):
+        return library.price_history(asin, market, region)
+
+    @app.get("/api/activity")
+    def activity():
+        return state.activity()
+
+    @app.get("/api/workspace")
+    def workspace():
+        return {**state.snapshot(), **state.activity(), "product_limit": WEB_PRODUCT_LIMIT}
+
+    @app.get("/api/screenshots/{name}")
+    def screenshot(name: str):
+        if re.fullmatch(r"(delivery|search|detail|browser)-[a-f0-9]{32}\.png", name):
+            image = path.parent / "screenshots" / name
+            if image.is_file():
+                return FileResponse(image)
+        return Response(status_code=404)
+
+    @app.post("/api/batch-file")
+    async def batch_file(request: Request):
+        if request.headers.get("content-type") != "application/octet-stream":
+            return JSONResponse({"error": "请上传 CSV 或 XLSX 文件"}, status_code=415)
+        try:
+            if not 0 < int(request.headers.get("content-length", 0)) <= 2_000_000:
+                raise ValueError("批量文件不能超过 2 MB")
+            return await run_in_threadpool(read_batch_file, await request.body())
+        except ValueError as exc:
+            message = "请使用 UTF-8 CSV 或 XLSX" if isinstance(exc, UnicodeError) else str(exc)
+            return JSONResponse({"error": message}, status_code=400)
+        except Exception:
+            return JSONResponse({"error": "无法读取表格，请检查第一列"}, status_code=400)
+
+    @app.post("/api/{action}")
+    async def submit(action: str, request: Request):
+        if request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return JSONResponse({"error": "请求须使用 JSON"}, status_code=415)
+        try:
+            limit = 256 * 1024 if action == "research" else 12 * 1024 * 1024
+            length = int(request.headers.get("content-length", "0"))
+            if not 0 < length <= limit:
+                raise ValueError("请求大小无效")
+            data = await request.json()
+            if not isinstance(data, dict):
+                raise ValueError("请求内容须为对象")
+            if action in ("pause", "resume"):
+                job = data.get("job")
+                if not isinstance(job, str) or not re.fullmatch("[a-f0-9]{32}", job):
+                    raise ValueError("任务编号无效")
+                if action == "pause":
+                    if not library.pause(job):
+                        raise ValueError("任务已结束或无法暂停")
+                    return {"pausing": True}
+                return await run_in_threadpool(service.handle_research, {}, job)
+            if action == "research":
+                return await run_in_threadpool(service.handle_research, data)
+            if action == "analyze":
+                return await run_in_threadpool(service.handle_analysis, data)
+            if action in ("excel", "import"):
+                validate_report(data)
+                if action == "excel":
+                    return Response(await run_in_threadpool(excel, data["products"]),
+                                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    headers={"Content-Disposition": "attachment; filename=products.xlsx"})
+                data.pop("workspace_id", None)
+                return await run_in_threadpool(library.archive, data, "文件导入")
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        return Response(status_code=404)
+
+    if dist.is_dir():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"))
+
+    @app.get("/")
+    def home():
+        return FileResponse(dist / "index.html" if dist.is_dir() else ASSETS / "index.html")
+
+    @app.get("/{filename}")
+    def original(filename: str):
+        asset = STATIC.get("/" + filename)
+        if filename == "classic":
+            asset = STATIC["/"]
+        return FileResponse(ASSETS / asset[0]) if asset else Response(status_code=404)
+
+    return app
 
 
 def main():
@@ -254,13 +393,8 @@ def main():
     parser.add_argument("--browser-path", type=Path)
     parser.add_argument("--headed", action="store_true")
     args = parser.parse_args()
-    handler = partial(ResearchHandler, browser_path=args.browser_path, headed=args.headed)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
-        print(f"商品调研工作台 · http://127.0.0.1:{server.server_port}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    uvicorn.run(create_app(WORKSPACE_FILE, args.browser_path, args.headed),
+                host="127.0.0.1", port=args.port, proxy_headers=False, access_log=False)
 
 
 if __name__ == "__main__":

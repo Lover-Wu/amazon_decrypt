@@ -312,6 +312,8 @@ class AmazonDetailCrawler:
             product_data["product_details"] = {"商品概览": facts, **product_data["product_details"]}
         if description:
             product_data["description"] = description
+        from .variants import extract_variants
+        extract_variants(self.page, product_data)
         product_data.update(self._extract_review_metrics())
         product_data['sales_ranks'] = self._extract_sales_ranks(product_data['product_details'])
     

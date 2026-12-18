@@ -32,6 +32,10 @@ DELIVERY_CONFIRM = (
 )
 
 
+class ResearchPaused(Exception):
+    pass
+
+
 class CollectionError(RuntimeError):
     pass
 
@@ -326,13 +330,14 @@ def prepare_delivery(page, postal_code, landing, progress, capture, retries, man
 
 
 def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None, postal_code=None,
-                   product_limit=PRODUCT_LIMIT, progress=None, capture=None, retries=0, manual=None):
-    first_search_with_zip = bool(postal_code and not asin)
+                   product_limit=PRODUCT_LIMIT, progress=None, capture=None, retries=0, manual=None,
+                   asins=None, candidates=None, processed=0, checkpoint=None):
+    first_search_with_zip = bool(postal_code and not asin and not asins and not candidates)
     report = {
         "keyword": keyword,
         "marketplace": "Amazon US",
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "requested_count": 1 if asin else product_limit,
+        "requested_count": len(asins) if asins else 1 if asin else product_limit,
         "search_error": None,
         "detail_stop": None,
         "products": [],
@@ -342,7 +347,13 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             progress(f"正在确认 Amazon 配送邮编 {postal_code}")
         report["delivery"] = {"postal_code": postal_code, "confirmed": False}
         try:
-            prepare_delivery(page, postal_code, None if asin else search_url(keyword), progress, capture, retries, manual)
+            landing = search_url(keyword) if first_search_with_zip else None
+            if manual and (asins or candidates or asin):
+                landing = candidates[processed]["url"] if candidates and processed < len(candidates) else (
+                    f"{AMAZON_US}/dp/{asins[0] if asins else asin}" if asins or asin else None)
+                if landing:
+                    landing += "?language=en_US"
+            prepare_delivery(page, postal_code, landing, progress, capture, retries, manual)
         except (CollectionError, ElementLostError, NoRectError, PageDisconnectedError) as exc:
             reason = "浏览器连接断开" if isinstance(exc, PageDisconnectedError) else str(exc)
             if isinstance(exc, (ElementLostError, NoRectError)):
@@ -353,7 +364,11 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             return report
         report["delivery"]["confirmed"] = True
     try:
-        if asin:
+        if candidates:
+            report["products"] = candidates
+        elif asins:
+            report["products"] = [product_record(code, i) for i, code in enumerate(asins, 1)]
+        elif asin:
             report["products"].append(product_record(asin))
         else:
             if progress:
@@ -393,7 +408,9 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             return report
 
     crawler = AmazonDetailCrawler(page=page)
-    for product in report["products"]:
+    if checkpoint:
+        checkpoint(report["products"], processed)
+    for position, product in enumerate(report["products"][processed:], processed):
         if report["detail_stop"]:
             product["reason"] = report["detail_stop"]
             keep_search_evidence(product)
@@ -403,7 +420,10 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             progress(f"正在读取第 {product['rank']} / {len(report['products'])} 件商品 · {product['asin']}")
         try:
             detail_url = product["url"] if first_search_with_zip and not manual else f"{product['url']}?language={AMAZON_LANGUAGE}"
-            resumed = open_page(page, detail_url, manual)
+            if manual and postal_code and position == processed and landing == detail_url and page.url == detail_url:
+                resumed = False
+            else:
+                resumed = open_page(page, detail_url, manual)
             title = page.ele("css:#productTitle", timeout=5)
             if not title and manual and check_verification(page, manual, detail_url):
                 resumed = True
@@ -414,7 +434,7 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             if (not asin or asin[1] != product["asin"]
                     or (active_asin and active_asin != product["asin"])):
                 raise CollectionError("详情页跳转到了其他商品或页面")
-            if postal_code and (first_search_with_zip or resumed) and not delivery_matches(page, postal_code):
+            if postal_code and (first_search_with_zip or resumed or manual) and not delivery_matches(page, postal_code):
                 raise CollectionError("详情页未确认所选配送邮编")
             if not title or not title.text.strip():
                 raise CollectionError("详情页缺少商品标题")
@@ -437,6 +457,9 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
             if isinstance(exc, (CollectionStopped, PageDisconnectedError)):
                 report["detail_stop"] = reason
         keep_search_evidence(product)
+        if checkpoint and not report["detail_stop"]:
+            product["observed"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            checkpoint(report["products"], position + 1)
     return report
 
 
@@ -457,7 +480,7 @@ def default_chrome_path():
 
 def collect_with_browser(keyword, max_pages, extraction_model=None, *, browser_path=None, headed=False, asin=None,
                          postal_code=None, product_limit=PRODUCT_LIMIT, progress=None,
-                         profile=None, capture=None, retries=0, interactive=False):
+                         profile=None, capture=None, retries=0, interactive=False, asins=None, candidates=None, processed=0, checkpoint=None):
     minimize = interactive and not headed
     options = ChromiumOptions(read_file=False).headless(not (headed or interactive))
     if minimize:
@@ -483,7 +506,10 @@ def collect_with_browser(keyword, max_pages, extraction_model=None, *, browser_p
             except RuntimeError:
                 pass
         return collect_report(page, keyword, max_pages, extraction_model, asin=asin, postal_code=postal_code,
-                              product_limit=product_limit, progress=progress, capture=capture, retries=retries, manual=manual)
+                              product_limit=product_limit, progress=progress, capture=capture, retries=retries, manual=manual,
+                              asins=asins, candidates=candidates, processed=processed, checkpoint=checkpoint)
+    except ResearchPaused:
+        raise
     except Exception:
         if capture:
             capture(page, "browser")
