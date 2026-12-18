@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>品研 · 商品调研工作台</title>
+    <link rel="stylesheet" href="/app.css">
+    <script defer src="/app.js"></script>
+</head>
+<body>
+    <aside class="sidebar">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div>品研<span>PRODUCT RESEARCH</span></div></div>
+        <nav aria-label="工作台">
+            <button type="button" data-view="research" aria-current="page"><span aria-hidden="true">⌕</span>商品调研</button>
+            <button type="button" id="analyze"><span aria-hidden="true">✧</span>AI 分析</button>
+            <button type="button" data-view="saved"><span aria-hidden="true">☆</span>我的收藏 <small id="saved-count">0</small></button>
+        </nav>
+        <div class="sidebar-footer"><span></span> Amazon 美国站</div>
+    </aside>
+    <main>
+        <header class="topbar">
+            <span>工作台 <span class="divider">/</span> <strong id="breadcrumb">商品调研</strong></span>
+            <div class="topbar-actions">
+                <span id="service-status" class="muted" role="status">正在连接本地服务</span>
+                <button id="demo" type="button">查看示例</button>
+                <button id="import" type="button">↑ 导入报告</button>
+            </div>
+            <input id="report-file" type="file" accept=".json,application/json" hidden>
+        </header>
+        <div class="content" id="catalog">
+            <section id="search-panel" class="hero" aria-labelledby="hero-title">
+                <div class="hero-body">
+                    <h1 id="hero-title">商品调研</h1>
+                    <form id="research-form">
+                        <label for="query" class="sr-only">关键词、ASIN 或商品链接</label>
+                        <span class="search-icon" aria-hidden="true"></span>
+                        <input id="query" name="query" placeholder="关键词、ASIN 或商品链接" required maxlength="2048">
+                        <button id="research" type="submit">开始调研</button>
+                    </form>
+                    <div class="search-options">
+                        <label for="postal-code">美国邮编
+                        <input id="postal-code" name="postal_code" form="research-form" type="text"
+                            inputmode="numeric" pattern="[0-9]{5}" maxlength="5" placeholder="10001"
+                            autocomplete="off" title="输入 5 位美国邮编，或留空使用 Amazon 默认配送位置"></label>
+                        <label for="product-limit">采集数量
+                        <input id="product-limit" name="product_limit" form="research-form" type="number"
+                            min="1" max="100" step="1" value="10" inputmode="numeric" required
+                            title="输入 1 到 100 件"></label>
+                        <label><input id="auto-analyze" type="checkbox" form="research-form">自动 AI 分析</label>
+                    </div>
+                </div>
+            </section>
+            <details id="activity" hidden>
+                <summary id="activity-title" aria-live="polite"></summary>
+                <ol id="activity-steps"></ol>
+                <div id="screenshots"></div>
+            </details>
+            <p id="message" role="status" hidden></p>
+            <section id="overview" class="metrics" aria-label="结果概览" hidden></section>
+            <section class="results" aria-labelledby="results-title">
+                <div class="results-header">
+                    <div>
+                        <div class="result-title"><h2 id="results-title">商品列表</h2><span id="source" class="tag"></span></div>
+                        <p id="result-description"></p>
+                    </div>
+                    <div class="actions">
+                        <select id="sort" aria-label="商品排序">
+                            <option value="rank">默认顺序</option>
+                            <option value="asc">价格从低到高</option>
+                            <option value="desc">价格从高到低</option>
+                            <option value="rating">评分从高到低</option>
+                        </select>
+                        <button id="compare" type="button" disabled>对比 (0)</button>
+                        <button id="export" type="button" disabled>↓ 导出 JSON</button>
+                    </div>
+                </div>
+                <div class="filter-bar" role="search" aria-label="筛选当前商品列表">
+                    <label class="filter-text">搜索当前列表
+                        <input id="list-query" type="search" maxlength="160" placeholder="例如 升降桌、抽屉、Apple 或 ASIN">
+                    </label>
+                    <label>搜索字段
+                        <select id="list-field">
+                            <option value="all">全部字段</option>
+                            <option value="title">商品名和 ASIN</option>
+                            <option value="details">描述和属性</option>
+                            <option value="rank">畅销榜类目和排名</option>
+                        </select>
+                    </label>
+                    <label>最高价格（美元）
+                        <input id="max-price" type="number" min="0" step="0.01" placeholder="不限">
+                    </label>
+                    <label>最低评分
+                        <select id="min-rating">
+                            <option value="">不限</option>
+                            <option value="3">3.0 分</option>
+                            <option value="4">4.0 分</option>
+                            <option value="4.5">4.5 分</option>
+                            <option value="4.8">4.8 分</option>
+                        </select>
+                    </label>
+                    <button id="clear-filters" type="button">清空筛选</button>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th scope="col">对比</th><th scope="col">商品 / ASIN</th><th scope="col">价格</th><th scope="col">评分</th><th scope="col">评价 / 评论</th><th scope="col">畅销榜排名</th><th scope="col">详情状态</th><th scope="col">操作</th></tr></thead>
+                        <tbody id="products"></tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+        <section id="analysis-page" class="content" aria-labelledby="analysis-title" hidden>
+            <div class="analysis-head">
+                <h1 id="analysis-title">AI 商品分析</h1>
+                <div class="actions">
+                    <button id="saved-analysis" type="button" hidden>查看最近分析</button>
+                    <button id="back-list" type="button">返回商品列表</button>
+                </div>
+            </div>
+        <div class="analysis-content">
+            <p id="analysis-scope" class="muted"></p>
+            <div id="analysis-products"></div>
+            <form id="analysis-form">
+                <label for="analysis-question">你想分析什么？</label>
+                <textarea id="analysis-question" maxlength="500" rows="3" placeholder="例如 这几款商品在价格、规格和主要卖点上有什么差异？留空会生成中文概览。"></textarea>
+                <p class="muted">开始分析后，这批商品的公开资料和你的问题会发送到已配置的模型。</p>
+                <button id="analysis-run" type="submit">开始分析</button>
+            </form>
+            <p id="analysis-status" role="status" hidden></p>
+            <div id="analysis-result"></div>
+        </div>
+        </section>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialog-title">
+        <div class="dialog-header"><h2 id="dialog-title"></h2><form method="dialog"><button aria-label="关闭" autofocus>×</button></form></div>
+        <div id="dialog-content"></div>
+    </dialog>
+</body>
+</html>

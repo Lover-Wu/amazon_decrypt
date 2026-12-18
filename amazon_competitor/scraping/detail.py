@@ -16,6 +16,76 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REPORT_DIR = PROJECT_ROOT / "reports" / "legacy"
 
+PRICE_AREAS = (
+    "#corePriceDisplay_desktop_feature_div", "#corePrice_feature_div",
+    "#apex_desktop", "#apex_mobile", "#buybox", "#buyBoxAccordion",
+)
+PRICE_SELECTORS = (
+    ", ".join(f"{area} .priceToPay:not(.a-text-price) .a-offscreen" for area in PRICE_AREAS),
+    "#priceblock_dealprice, #priceblock_ourprice, #priceblock_saleprice, #price_inside_buybox",
+    ", ".join(f"{area} .a-price:not(.a-text-price) .a-offscreen" for area in PRICE_AREAS),
+    ", ".join(f"{area} .a-price:not(.a-text-price) > [aria-hidden='true']" for area in PRICE_AREAS),
+)
+DISPLAY_PRICE = re.compile(r"(?:(?:US|CA|AU|HK|NZ|S|R)\$|[$¥€£₹₽₩¢])\d+(?:[,.]\d+)*")
+STAR_RATING = re.compile(r"([0-5](?:\.\d+)?)\s+out of\s+5\b", re.IGNORECASE)
+REVIEW_COUNT = re.compile(r"(?<![\d.,])(\d[\d,]*)\s+(?:(?:total|global|customer)\s+)*(ratings?|reviews?)\b", re.IGNORECASE)
+UNLABELED_REVIEW_COUNT = re.compile(r"\(?\s*(\d[\d,]*)\s*\)?")
+SALES_RANK = re.compile(r"#(\d[\d,]*)\s+in\s+(.+?)(?=\s*#\d[\d,]*\s+in\s+|$)", re.IGNORECASE)
+REVIEW_SUMMARY = (
+    "#acrPopover, #averageCustomerReviews .a-icon-alt, #acrCustomerReviewText, "
+    "#reviewsMedley .averageStarRating, #reviewsMedley [data-hook='rating-out-of-text'], "
+    "#reviewsMedley [data-hook='total-review-count'], "
+    "#reviewsMedley [data-hook='cr-filter-info-review-rating-count']"
+)
+
+
+IMAGE_URL = re.compile(
+    r"https://(?:m\.media-amazon\.com|images(?:-na)?\.ssl-images-amazon\.com|images\.amazon\.com)"
+    r"/images/[A-Za-z0-9_.%+/-]+\.(?:jpe?g|png|webp|avif)(?:\?[^\s]*)?", re.I)
+
+
+def amazon_image(image):
+    if not image:
+        return None
+    for key in ("data-old-hires", "data-src", "src"):
+        url = image.attr(key) or ""
+        if url.startswith("//"):
+            url = "https:" + url
+        if IMAGE_URL.fullmatch(url):
+            return url
+    return None
+
+
+def extract_showcase(page):
+    images = {}
+    for selector in ("#landingImage, #imgBlkFront, #main-image", "#altImages .imageThumbnail img"):
+        for image in page.eles("css:" + selector, timeout=0):
+            url = amazon_image(image)
+            if url and "/images/I/" in url:
+                full = re.sub(r"\._[^/]+_\.", ".", url)
+                images.setdefault(full, full if "Thumbnail" in selector else url)
+    facts = {}
+    for row in page.eles("css:#productOverview_feature_div tr, #poExpander tr", timeout=0):
+        cells = row.eles("css:td", timeout=0)
+        if len(cells) >= 2:
+            name, value = cells[0].text.strip(), cells[1].text.strip()
+            if name and value:
+                facts[name[:100]] = value[:500]
+    for label, selector in (
+        ("品牌店铺", "#bylineInfo"), ("卖家", "#sellerProfileTriggerId"),
+        ("发货方", "#fulfillerInfoFeature_feature_div .offer-display-feature-text-message"),
+        ("库存状态", "#availability"), ("近期购买", "#social-proofing-faceout-title-tk_bought"),
+        ("颜色", "#variation_color_name .selection"), ("尺寸", "#variation_size_name .selection"),
+    ):
+        item = page.ele("css:" + selector, timeout=0)
+        if item and item.text.strip():
+            text = item.text.strip()
+            if label == "品牌店铺":
+                text = re.sub(r"^Visit the (.+) Store$|^Brand: (.+)$", r"\1\2", text)
+            facts[label] = text[:250]
+    description = page.ele("css:#productDescription", timeout=0)
+    return list(images.values())[:12], facts, description.text.strip()[:4000] if description else ""
+
 
 class AmazonDetailCrawler:
     """Amazon 商品详情页爬虫类"""
@@ -230,7 +300,20 @@ class AmazonDetailCrawler:
             product_data['title'] = self._extract_title()
         product_data['bullet_points'] = self._extract_bullet_points()
         product_data['price'] = self._extract_price()
+        if not product_data['price']:
+            product_data['price_note'] = self._price_unavailable_reason()
+        else:
+            product_data.pop('price_note', None)
         product_data['product_details'] = self._extract_product_details()
+        images, facts, description = extract_showcase(self.page)
+        if images:
+            product_data["images"] = images
+        if facts:
+            product_data["product_details"] = {"商品概览": facts, **product_data["product_details"]}
+        if description:
+            product_data["description"] = description
+        product_data.update(self._extract_review_metrics())
+        product_data['sales_ranks'] = self._extract_sales_ranks(product_data['product_details'])
     
     def _extract_title(self) -> Optional[str]:
         """提取商品标题"""
@@ -263,48 +346,70 @@ class AmazonDetailCrawler:
         return bullet_points
     
     def _extract_price(self) -> Optional[str]:
-        """提取价格（尝试多个XPath，选择第一个带货币符号的价格）"""
-        price_xpaths = [
-            '//div[@id="apex_desktop_newAccordionRow"]//div[@id="corePriceDisplay_desktop_feature_div"]//span[@aria-hidden="true"]',
-            '//span[@class="a-price aok-align-center reinventPricePriceToPayMargin priceToPay"]//span[@aria-hidden="true"]',
-            '//span[@class="a-price-whole"]',
-            '//span[contains(@class, "a-price")]//span[@class="a-offscreen"]',
-            '//span[contains(@class, "a-price")]//span[@aria-hidden="true"]'
-        ]
-        
-        # 货币符号列表
-        currency_symbols = ['$', '¥', '€', '£', '₹', '₽', '₩', '¢', 'R$', 'CA$', 'AU$', 'HK$', 'NZ$', 'S$']
-        
-        for xpath in price_xpaths:
-            try:
-                # 尝试获取所有匹配的元素
-                price_elements = self.page.eles(f'xpath:{xpath}', timeout=2)
-                if not price_elements:
-                    continue
-                
-                # 遍历所有元素，找到第一个包含货币符号的价格
-                for price_element in price_elements:
-                    price_text = price_element.text.strip()
-                    if not price_text:
-                        continue
-                    
-                    # 检查是否包含货币符号
-                    has_currency = any(symbol in price_text for symbol in currency_symbols)
-                    
-                    # 排除折扣百分比（如 -28%）和纯文本（如 List Price:）
-                    is_discount = '%' in price_text and '-' in price_text
-                    is_label = any(label in price_text.lower() for label in ['list price', 'was:', 'save', 'typical'])
-                    
-                    # 如果包含货币符号且不是折扣或标签，返回该价格
-                    if has_currency and not is_discount and not is_label:
-                        print(f"  价格: {price_text}")
-                        return price_text
-                
-            except Exception as e:
-                continue
-        
-        print("  ⚠️ 未找到价格信息")
+        """读取当前商品购买区域中的完整报价。"""
+        for selector in PRICE_SELECTORS:
+            for price in self.page.eles(f"css:{selector}", timeout=0):
+                text = re.sub(r"\s+", "", price.raw_text or price.text)
+                if DISPLAY_PRICE.fullmatch(text):
+                    return text
         return None
+
+    def _price_unavailable_reason(self) -> str:
+        messages = " ".join(
+            element.text.lower()
+            for element in self.page.eles("css:#availability, #outOfStock, #buybox, #buyBoxAccordion", timeout=0)
+        )
+        if "cannot be shipped" in messages or "can't be shipped" in messages:
+            return "当前配送地址不可送达"
+        if "currently unavailable" in messages or "out of stock" in messages:
+            return "当前缺货或不可购买"
+        if "no featured offers" in messages:
+            return "页面暂无主报价"
+        return "页面未显示可读取的报价"
+
+    def _extract_review_metrics(self) -> Dict:
+        metrics = {"rating": None, "rating_count": None, "review_count": None, "feedback_count": None}
+        for element in self.page.eles(f"css:{REVIEW_SUMMARY}", timeout=0):
+            text = " ".join((element.attr("title") or "", element.attr("aria-label") or "", element.text))
+            rating = STAR_RATING.search(text)
+            if metrics["rating"] is None and rating:
+                value = float(rating[1])
+                if 0 <= value <= 5:
+                    metrics["rating"] = value
+            for match in REVIEW_COUNT.finditer(text):
+                key = "rating_count" if match[2].lower().startswith("rating") else "review_count"
+                if metrics[key] is None:
+                    metrics[key] = int(match[1].replace(",", ""))
+            if element.attr("id") == "acrCustomerReviewText":
+                unlabeled = UNLABELED_REVIEW_COUNT.fullmatch(element.text.strip())
+                if unlabeled:
+                    metrics["feedback_count"] = int(unlabeled[1].replace(",", ""))
+        return metrics
+
+    def _extract_sales_ranks(self, product_details: Dict) -> List[Dict]:
+        rank_texts = [
+            value for group in product_details.values()
+            for key, value in group.items() if "best sellers rank" in key.lower()
+        ]
+        selector = (
+            "xpath://*[@id='SalesRank'] | "
+            "//*[@id='detailBulletsWrapper_feature_div']//li[.//span[contains(normalize-space(.), 'Best Sellers Rank')]] | "
+            "//*[@id='prodDetails' or starts-with(@id, 'productDetails_')]"
+            "//tr[th[contains(normalize-space(.), 'Best Sellers Rank')]]/td"
+        )
+        rank_texts.extend(element.text for element in self.page.eles(selector, timeout=0))
+        ranks = []
+        seen = set()
+        for text in rank_texts:
+            text = re.sub(r"\s+", " ", text)
+            for match in SALES_RANK.finditer(text):
+                category = re.split(r"\s*\(\s*See Top\b", match[2], maxsplit=1, flags=re.IGNORECASE)[0].strip()
+                rank = int(match[1].replace(",", ""))
+                key = (rank, category.casefold())
+                if rank > 0 and category and key not in seen:
+                    seen.add(key)
+                    ranks.append({"rank": rank, "category": category})
+        return ranks
     
     def _extract_product_details(self) -> Dict[str, Dict[str, str]]:
         """提取商品详情属性（按表格分组）"""
@@ -381,7 +486,7 @@ class AmazonDetailCrawler:
             
             # 方法2: 如果没有数据，降级到从 prodDetails 下的可折叠表格提取
             if not details:
-                print("  ⚠️ 未找到左右详情区域，尝试从 prodDetails 提取...")
+                print("  未找到左右详情区域，尝试从 prodDetails 提取")
                 
                 prod_details = self.page.ele('xpath://div[@id="prodDetails"]', timeout=3)
                 if prod_details:
@@ -435,13 +540,13 @@ class AmazonDetailCrawler:
                                     print(f"    ✅ [{final_title}]: {len(section_data)} 项")
                                     
                             except Exception as e:
-                                print(f"    ⚠️ 处理表格分组失败: {e}")
+                                print(f"    处理表格分组失败: {e}")
                                 continue
             
             print(f"  商品属性: 共 {len(details)} 个表格, {total_items} 项")
             
         except Exception as e:
-            print(f"  ⚠️ 提取商品详情失败: {e}")
+            print(f"  提取商品详情失败: {e}")
             import traceback
             traceback.print_exc()
         

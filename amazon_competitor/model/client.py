@@ -25,12 +25,12 @@ class ModelError(RuntimeError):
 
 
 class ModelClient:
-    def __init__(self, base_url, api_key, model):
+    def __init__(self, base_url, api_key, model, *, timeout=45):
         self.model = model
-        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=45, max_retries=0)
+        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
 
     @classmethod
-    def from_environment(cls, path=None, *, required=True):
+    def from_environment(cls, path=None, *, required=True, timeout=45):
         if path is None:
             path = ENV_FILE if ENV_FILE.is_file() else PREVIOUS_ENV_FILE
         file_values = dotenv_values(path, interpolate=False)
@@ -50,7 +50,7 @@ class ModelClient:
             valid = False
         if not valid:
             raise ModelError("LLM_BASE_URL 必须是 HTTP(S) API 基础地址")
-        return cls(base_url, api_key, model)
+        return cls(base_url, api_key, model, timeout=timeout)
 
     def complete(self, instruction, content):
         try:
