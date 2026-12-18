@@ -163,6 +163,33 @@ class Library:
             return {k: json.loads(row[k]) for k in ("request","candidates","steps","screenshots")} | {
                 "processed": row["processed"]}
 
+    def rank_history(self, asin, market, region):
+        """Preserve category identity. Missing ranks are never treated as zero."""
+        with self.db() as db:
+            rows = db.execute("""SELECT b.collected,s.payload FROM snapshots s JOIN batches b ON s.batch=b.id
+                                 WHERE s.asin=? AND s.market=? AND s.region=? ORDER BY b.rowid""",
+                              (asin.upper(), market, region)).fetchall()
+        groups = {}
+        for row in rows:
+            item = json.loads(row["payload"])
+            stamp = item.get("observed") or row["collected"]
+            try:
+                dt = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    continue
+                utc = dt.astimezone(timezone.utc)
+            except (ValueError, OverflowError):
+                continue
+            for entry in item.get("sales_ranks") or []:
+                name, rank = entry.get("category"), entry.get("rank")
+                if not isinstance(name, str) or not name.strip() or type(rank) is not int or rank <= 0:
+                    continue
+                label = " ".join(name.split())
+                group = groups.setdefault(label.casefold(), (label, {}))
+                group[1][utc] = rank
+        return [{"category": label, "points": [{"at": at.isoformat(), "rank": values[at]}
+                 for at in sorted(values)]} for label, values in groups.values()]
+
     def price_history(self, asin, market, region):
         with self.db() as db:
             rows = db.execute("""SELECT b.collected,s.payload FROM snapshots s JOIN batches b ON s.batch=b.id

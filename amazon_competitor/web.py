@@ -299,6 +299,10 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     def history(ident: str):
         return library.report(ident) or JSONResponse({"error": "未找到调研"}, status_code=404)
 
+    @app.get("/api/ranks/{asin}")
+    def ranks(asin: str, region: str = "", market: str = "Amazon US"):
+        return library.rank_history(asin, market, region)
+
     @app.get("/api/prices/{asin}")
     def prices(asin: str, region: str = "", market: str = "Amazon US"):
         return library.price_history(asin, market, region)

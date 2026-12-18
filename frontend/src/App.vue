@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from "vue";
 import {
   LayoutDashboard,
+  ChartPie,
   Search,
   Database,
   History,
@@ -33,6 +34,7 @@ import {
   type Report,
   type Task,
 } from "./model";
+import Market from "./Market.vue";
 import Dashboard from "./Dashboard.vue";
 import Catalog from "./Catalog.vue";
 import Details from "./Details.vue";
@@ -41,6 +43,7 @@ const menu = [
     group: "工作空间",
     items: [
       ["调研概览", LayoutDashboard],
+      ["市场大盘", ChartPie],
       ["商品调研", Search],
       ["商品库", Database],
       ["我的收藏", Star],
@@ -469,6 +472,7 @@ onUnmounted(() => clearTimeout(timer));
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Market v-show="screen === '市场大盘'" @detail="detail" />
         <Dashboard
           v-if="screen === '调研概览'"
           @navigate="go"

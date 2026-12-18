@@ -29,6 +29,7 @@ export type Product = {
 };
 export type Report = {
   asins?: string[];
+  auto_analyze?: boolean;
   keyword: string;
   products: Product[];
   workspace_id?: string;

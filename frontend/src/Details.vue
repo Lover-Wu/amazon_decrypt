@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import VisualCompare from "./VisualCompare.vue";
+import RankTrend from "./RankTrend.vue";
 import PriceHistory from "./PriceHistory.vue";
 import { ref } from "vue";
 import { ExternalLink, ArrowLeft, Star } from "lucide-vue-next";
@@ -24,6 +26,8 @@ const active = ref<Record<string, number>>({});
     <button @click="$emit('back')"><ArrowLeft />返回</button
     ><button class="primary" @click="$emit('analyze')">AI 分析{{ items.length }}件商品</button>
   </div>
+  <VisualCompare v-if="items.length > 1" :items="items" />
+  <RankTrend v-if="items.length > 1" class="card gap" :items="items" />
   <div class="details" :class="{ multi: items.length > 1 }">
     <article class="card" v-for="p in items" :key="key(p)">
       <div class="intro">
@@ -74,6 +78,7 @@ const active = ref<Record<string, number>>({});
         </div>
       </div>
       <p v-if="p.reason" class="notice">{{ p.reason }}</p>
+      <RankTrend v-if="items.length === 1 && !p.demo" :items="items" />
       <PriceHistory v-if="!p.demo" :item="p" />
       <section v-if="p.variants?.length" class="sku">
         <div class="row wrap">
