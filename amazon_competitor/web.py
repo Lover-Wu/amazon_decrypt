@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from . import WEB_PRODUCT_LIMIT
 from .monitor import Monitor
+from .reviews import Reviews, ModelError
 from .web_state import WorkspaceState
 
 
@@ -124,13 +125,14 @@ class ResearchService:
         self.analysis_lock = Lock()
         self.workspace = workspace
         self.library = library
+        self.reviews = Reviews(library)
         self.browser_path = browser_path
         self.headed = headed
 
     def send_json(self, status, value):
         return JSONResponse(value, status_code=status)
 
-    def handle_research(self, payload, resume_id=None, monitoring=False):
+    def handle_research(self, payload, resume_id=None, monitoring=False, reviewing=False):
         from .scraping.collection import ResearchPaused
         if not self.collection_lock.acquire(blocking=False):
             return self.send_json(409, {"error": "已有调研任务运行，请等待完成后再试"})
@@ -139,13 +141,14 @@ class ResearchService:
             if saved:
                 payload = saved["request"]
                 monitoring = payload.get("monitoring", False)
+                reviewing = payload.get("reviewing", False)
             asins = parse_batch(payload["asins"]) if payload.get("asins") is not None else None
             query, asin = (f"批量采集 · {len(asins)} 件", None) if asins else parse_query(payload.get("query"))
             postal_code = parse_postal_code(payload.get("postal_code", ""))
             product_limit = len(asins) if asins else payload.get("product_limit", 10)
             if type(product_limit) is not int or not 1 <= product_limit <= WEB_PRODUCT_LIMIT:
                 raise ValueError(f"采集数量须为 1 到 {WEB_PRODUCT_LIMIT} 件的整数")
-            request = dict(monitoring=monitoring, query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
+            request = dict(reviewing=reviewing, monitoring=monitoring, query=query, postal_code=postal_code or "", asins=asins, product_limit=product_limit,
                            auto_analyze=payload.get("auto_analyze") is True)
             job = resume_id or self.library.task(query, postal_code, 1 if asin else product_limit, request)
         except ValueError as exc:
@@ -201,11 +204,15 @@ class ResearchService:
                 report.update(keyword=query, search_keyword=keyword)
             if search_note:
                 report["search_note"] = search_note
+            self.reviews.save(report)
+            for item in report["products"]:
+                if "public_reviews" in item:
+                    item["sample_count"] = len(item.pop("public_reviews"))
             if any(item.get("title") or item.get("search_title") for item in report["products"]):
                 try:
-                    if monitoring:
+                    if monitoring or reviewing:
                         report["workspace_id"] = uuid4().hex
-                        self.library.archive(report, "竞品监控")
+                        self.library.archive(report, "评论采集" if reviewing else "竞品监控")
                     else:
                         report = self.workspace.save_report(report)
                         self.library.archive(report, "实时采集")
@@ -241,6 +248,35 @@ class ResearchService:
             finally:
                 self.workspace.set_progress("research")
                 self.collection_lock.release()
+
+    def handle_reviews(self, payload):
+        region = parse_postal_code(payload.get("region"))
+        if not region:
+            raise ValueError("请填写配送邮编")
+        codes = parse_batch(payload.get("asins"))
+        action = payload.get("action")
+        if action == "collect":
+            response = self.handle_research({"postal_code": region, "asins": codes}, reviewing=True)
+            if response.status_code != 200:
+                return response
+            report = json.loads(response.body)
+            return dict(paused=report.get("paused"), error=report.get("search_error") or report.get("detail_stop"),
+                        counts={p["asin"]: p.get("sample_count", 0) for p in report.get("products", [])})
+        if len(codes) != 1 or action not in ("view", "analyze"):
+            raise ValueError("请选择一件商品")
+        if action == "view":
+            return self.reviews.view(codes[0], region, payload.get("ids"))
+        if not self.analysis_lock.acquire(blocking=False):
+            raise ValueError("已有模型分析正在运行")
+        try:
+            self.workspace.set_progress("analysis", "正在分析评论情感与用户痛点")
+            return self.reviews.view(codes[0], region, payload.get("ids"), True,
+                                     progress=lambda msg: self.workspace.set_progress("analysis", msg))
+        except ModelError as exc:
+            return self.send_json(502, {"error": str(exc)})
+        finally:
+            self.workspace.set_progress("analysis")
+            self.analysis_lock.release()
 
     def handle_analysis(self, payload):
         if not self.analysis_lock.acquire(blocking=False):
@@ -362,6 +398,8 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "reviews":
+                return await run_in_threadpool(service.handle_reviews, data)
             if action == "monitor":
                 return await run_in_threadpool(monitor.action, data)
             if action in ("pause", "resume"):

@@ -7,7 +7,7 @@ import { ExternalLink, ArrowLeft, Star } from "lucide-vue-next";
 import { type Product, counts, dateText, key } from "./model";
 import { imageUrls, productTitle, specLabel, productStatus } from "./shared.js";
 defineProps<{ items: Product[]; saved: string[] }>();
-defineEmits<{ back: []; favorite: [Product]; analyze: [] }>();
+defineEmits<{ back: []; favorite: [Product]; reviews: [Product]; analyze: [] }>();
 const skuSearch = ref<Record<string, string>>({});
 function variants(p: Product) {
   const terms = (skuSearch.value[key(p)] || "").trim().toLowerCase().split(/\s+/);
@@ -49,6 +49,7 @@ const active = ref<Record<string, number>>({});
             </button>
           </div>
           <h2>{{ productTitle(p) }}</h2>
+          <button v-if="!p.demo" class="link" @click="$emit('reviews', p)">查看评论洞察 →</button>
           <div class="cost">{{ p.price || p.price_note || "暂无报价" }}</div>
           <small
             >{{ p.price_source ? p.price_source + " · " : "" }}{{ p.region || "默认地址" }} ·

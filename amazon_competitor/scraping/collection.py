@@ -440,6 +440,9 @@ def collect_report(page, keyword, max_pages, extraction_model=None, *, asin=None
                 raise CollectionError("详情页缺少商品标题")
             product["title"] = title.text.strip()
             crawler.extract_current_details(product)
+            if postal_code and manual:
+                from ..reviews import read_reviews
+                product["public_reviews"] = read_reviews(page)
             if extraction_model and not report.get("ai_extraction_error"):
                 try:
                     supplement_details(extraction_model, page, product)

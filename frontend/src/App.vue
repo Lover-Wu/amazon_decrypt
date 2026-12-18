@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   ChartPie,
   Radar,
+  MessagesSquare,
   Search,
   Database,
   History,
@@ -35,6 +36,12 @@ import {
   type Report,
   type Task,
 } from "./model";
+import Reviews from "./Reviews.vue";
+const reviewTarget = ref<Product>();
+function openReviews(p: Product) {
+  reviewTarget.value = p;
+  navigate("评论洞察");
+}
 import Monitor from "./Monitor.vue";
 const unread = ref(0);
 const monitorPage = ref<InstanceType<typeof Monitor>>();
@@ -71,6 +78,7 @@ const menu = [
     group: "研究工具",
     items: [
       ["竞品监控", Radar],
+      ["评论洞察", MessagesSquare],
       ["AI 分析", Sparkles],
       ["调研历史", History],
       ["任务中心", ListChecks],
@@ -489,10 +497,27 @@ onUnmounted(() => clearTimeout(timer));
         <p class="alert" v-if="error" role="alert">{{ error }}</p>
         <div v-if="progress || busy || thinking || aiProgress" role="status" class="notice row wrap">
           {{ progress || aiProgress || (thinking ? "AI 正在分析…" : "正在准备调研…") }}
-          <button class="link" @click="navigate(progress || (busy && !thinking) ? '任务中心' : 'AI 分析')">
+          <button
+            class="link"
+            @click="
+              navigate(
+                progress || (busy && !thinking)
+                  ? '任务中心'
+                  : aiProgress?.includes('评论情感')
+                    ? '评论洞察'
+                    : 'AI 分析',
+              )
+            "
+          >
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Reviews
+          v-if="screen === '评论洞察'"
+          :target="reviewTarget"
+          :zip="zip"
+          @change="reviewTarget = $event"
+        />
         <Monitor
           ref="monitorPage"
           v-if="screen === '竞品监控'"
@@ -623,6 +648,7 @@ onUnmounted(() => clearTimeout(timer));
           :saved="saved"
           @back="navigate(previous, true)"
           @favorite="favorite"
+          @reviews="openReviews"
           @analyze="analyze(details)"
         />
         <template v-if="screen === '调研历史'">
