@@ -56,7 +56,7 @@ export function csv(rows) {
         row
           .map((v) => {
             const s = String(v ?? "");
-            return '"' + (/^\s*[=+@-]/.test(s) ? "'" : "") + s.replaceAll('"', '""') + '"';
+            return '"' + (/^\s*[=+@-]/.test(s) && !/^-\d+(\.\d+)?$/.test(s) ? "'" : "") + s.replaceAll('"', '""') + '"';
           })
           .join(","),
       )

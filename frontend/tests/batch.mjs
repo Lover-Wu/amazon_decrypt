@@ -46,3 +46,34 @@ test("批量运费只计一次，同利润优选高分", () => {
 test("带电筛选", () => {
   assert.deepEqual(availableRates([{ name: "普货" }, { name: "特货" }], true), [{ name: "特货" }]);
 });
+
+test("缺货仍可测算，禁止推荐或替换颜色", () => {
+  const record = {
+    detail: {
+      evidence: Array(4).fill({ passed: true }),
+      skus: [
+        { yuan: 20, stock: 668 },
+        { yuan: 30, stock: 0 },
+      ],
+      tiers: [{ low: 1, range: [20, 30] }],
+    },
+    spec: { index: 1 },
+    vision: { verdict: "疑似同款" },
+  };
+  const run = () => evaluate({}, record, 39.99, form, 1000);
+  const sold = run();
+  assert.equal(sold.yuan, 30);
+  assert.ok(sold.result.calc.profit > 0);
+  assert.equal(shortlist([sold]), undefined);
+  record.detail.skus[1].stock = 99;
+  assert.equal(shortlist([run()]), undefined);
+  record.detail.skus[1].stock = 100;
+  assert.equal(shortlist([run()]).yuan, 30);
+  record.spec.index = -1;
+  assert.equal(run().yuan, null);
+});
+
+test("同一运费和售价下保本采购上限与原报价无关", () => {
+  assert.equal(row(30).ceiling, row(40).ceiling);
+  assert.equal(row(30).ceiling, 160.84);
+});

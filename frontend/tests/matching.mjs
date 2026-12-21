@@ -23,8 +23,16 @@ test("中文 CSV 引号、换行和公式防护", () => {
   assert.equal(csv([["中,文", '"a"\n', "=1"]]), '\ufeff"中,文","""a""\n","\'=1"');
 });
 
-test("缩进的详情品牌优先于标题",()=>{
- const proof=matchEvidence("Soundcore Q20i",{title:"Soundcore Q20i"},{identity:{Brand:"Soundcore"},detail:{attributes:"芯片\n\t品牌\t\n其他"},vision:{verdict:"疑似同款"}})
- assert.equal(proof.points,65)
- assert.match(proof.reason,/其他/)
-})
+test("缩进的详情品牌优先于标题", () => {
+  const proof = matchEvidence(
+    "Soundcore Q20i",
+    { title: "Soundcore Q20i" },
+    {
+      identity: { Brand: "Soundcore" },
+      detail: { attributes: "芯片\n\t品牌\t\n其他" },
+      vision: { verdict: "疑似同款" },
+    },
+  );
+  assert.equal(proof.points, 65);
+  assert.match(proof.reason, /其他/);
+});

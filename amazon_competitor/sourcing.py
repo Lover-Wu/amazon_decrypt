@@ -156,7 +156,7 @@ class Sourcing:
         key = data.get("product")
         if not isinstance(key,str) or not 0<len(key)<=300:
             raise ValueError("请选择目标商品")
-        if action in ("inspect","detail","vision"):
+        if action in ("inspect","detail","vision","spec"):
             from .procurement import handle
             return handle(self,key,data)
         if action in ("picture","expand"):

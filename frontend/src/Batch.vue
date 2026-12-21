@@ -56,19 +56,28 @@ async function batch(actions: string[]) {
     for (const action of actions) {
       if (gone || stop.value) break;
       busy.value =
-        (action === "vision" ? "视觉识别" : "详情采集") +
+        (action === "spec" ? "AI 规格匹配" : action === "vision" ? "视觉识别" : "详情采集") +
         " · " +
         (selected.indexOf(item) + 1) +
         " / " +
         selected.length;
       progress.value = item.vendor || item.title;
-      if (!force.value && records.value[id]?.[action]) {
+      if (action === "spec" && (!records.value[id]?.detail?.skus?.length || failures.value[id])) {
+        skipped++;
+        continue;
+      }
+      if (
+        !force.value &&
+        records.value[id]?.[action] &&
+        (action !== "detail" || records.value[id]?.detail?.skus !== undefined)
+      ) {
         skipped++;
         continue;
       }
       try {
         const result = await request(id, action);
         records.value[id] = { ...records.value[id], [action]: result };
+        if (action === "detail") delete records.value[id].spec;
         done++;
         if (!gone) emit("updated", id);
       } catch (e) {
@@ -162,9 +171,18 @@ const filtered = computed(() => {
     );
   return order.value === "同款优先" ? list.sort((a, b) => b.proof.points - a.proof.points) : list;
 });
+function skuSummary(d: any) {
+  return d?.skus
+    ?.map(
+      (s: any) =>
+        s.name + " ¥" + (s.yuan ?? "待核") + " · " + (s.stock === 0 ? "缺货" : "库存 " + (s.stock ?? "待核")),
+    )
+    .join(" / ");
+}
+const comparisons = computed(() => filtered.value.filter((r) => r.sku));
 function download() {
   const rows = [
-    ["采购研究 V2.5", props.product.title, props.product.id, new Date().toLocaleString("zh-CN")],
+    ["采购研究 V2.6", props.product.title, props.product.id, new Date().toLocaleString("zh-CN")],
     [
       "采购件数",
       props.form.qty,
@@ -186,6 +204,16 @@ function download() {
       quote.value?.key === signature.value ? quote.value?.at : "",
     ],
     [
+      "成本参数",
+      JSON.stringify(props.form),
+      "箱规",
+      JSON.stringify(box.value),
+      "箱数",
+      boxes.value,
+      "渠道确认",
+      verified.value ? "已确认" : "未确认",
+    ],
+    [
       "方案",
       winner.value?.offer.url || "当前筛选无合格候选",
       "结论",
@@ -203,6 +231,15 @@ function download() {
       "依据",
       "AI 判断",
       "AI 说明",
+      "匹配 SKU",
+      "可用库存",
+      "所有规格与报价",
+      "供应商风险",
+      "风险依据",
+      "运费依据",
+      "保本采购上限 CNY",
+      "保本售价 USD",
+      "整批利润 USD",
       "详情单价 CNY",
       "货款与物流 CNY",
       "单件利润 USD",
@@ -222,6 +259,15 @@ function download() {
       r.proof.reason,
       r.verdict,
       records.value[r.offer.id]?.vision?.reason,
+      r.sku?.name,
+      r.sku?.stock,
+      skuSummary(r.detail),
+      r.risk.level,
+      r.risk.reason,
+      total.value ? "公开基础运价" : "表单试算",
+      r.ceiling,
+      r.result?.calc?.breakEven.toFixed(2),
+      r.result?.total?.toFixed(2),
       r.yuan || r.range?.join("–"),
       r.result?.budget.toFixed(2),
       r.result?.calc?.profit?.toFixed(2),
@@ -246,7 +292,7 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
   <section class="card batch24">
     <div class="heading24">
       <h2>批量采购研究</h2>
-      <small>V2.5 · {{ items.length }} 个货源</small>
+      <small>V2.6 · {{ items.length }} 个货源</small>
     </div>
     <div class="bar">
       <label
@@ -256,16 +302,23 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
       <label><input type="checkbox" v-model="force" :disabled="!!busy" /> 重新采集与识别</label>
     </div>
     <div class="bar">
-      <button class="primary both24" :disabled="!!busy || !valid" @click="batch(['detail', 'vision'])">
+      <button
+        class="primary both24"
+        :disabled="!!busy || !valid"
+        @click="batch(['detail', 'vision', 'spec'])"
+      >
         采集并识别
       </button>
       <button :disabled="!!busy || !valid" @click="batch(['detail'])">批量详情</button>
       <button :disabled="!!busy || !valid" @click="batch(['vision'])">批量 AI 识别</button>
+      <button class="spec26" :disabled="!!busy || !valid" @click="batch(['detail', 'spec'])">
+        SKU 采集与匹配
+      </button>
       <button v-if="busy" @click="stop = true">当前项后停止</button>
     </div>
     <small
       >默认复用已保存的结果。AI
-      会向已配置模型发送商品主图与货源图，可能产生费用。离开页面将停止后续处理。</small
+      会向已配置模型发送比图所需主图或匹配所需的商品和规格信息，可能产生费用。离开页面将停止后续处理。</small
     >
     <p class="progress24" aria-live="polite">{{ busy }} {{ progress }}</p>
     <div class="heading24">
@@ -329,7 +382,10 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
               <b>{{ r.proof.points }} 分 · {{ r.verdict }}</b
               ><small>{{ r.proof.reason }}</small>
             </td>
-            <td>{{ failures[r.offer.id] ? "待重试" : r.issue || "可询样" }}</td>
+            <td>
+              <small v-if="r.sku">{{ r.sku.name }} · {{ r.risk.level }}</small
+              >{{ failures[r.offer.id] ? "待重试" : r.issue || "可询样" }}
+            </td>
           </tr>
         </tbody>
       </table>
@@ -369,6 +425,44 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
         </div>
       </template></template
     >
+    <div class="heading24">
+      <h3>规格利润对比</h3>
+      <small
+        >{{ props.demo ? "示例成本 · " : "" }}{{ total ? "AIO 公开基础运价" : "表单运费试算" }} ·
+        {{ form.qty }} 件</small
+      >
+    </div>
+    <small
+      >缺货的匹配规格仅展示补货后的假设利润。风险按四项指标、披露完整度和品牌标注评估，不能代替验厂或授权核实。</small
+    >
+    <p v-if="!comparisons.length">请先运行「SKU 采集与匹配」，核对目标规格。</p>
+    <div class="cards26">
+      <article v-for="r in comparisons" :key="r.offer.id">
+        <button @click="emit('choose', r.offer.id)">{{ r.detail.vendor || r.offer.vendor }}</button>
+        <div>
+          <b>AI 匹配 · {{ r.sku.name }}　¥{{ r.yuan ?? "待核" }}</b>
+          <span class="warn">{{ r.issue || "可询样" }}</span>
+        </div>
+        <small>{{ skuSummary(r.detail) }}</small>
+        <div
+          v-if="r.result?.calc?.profit != null"
+          class="profit26"
+          :class="{ loss: r.result.calc.profit <= 0 }"
+        >
+          <small v-if="r.ceiling != null">{{
+            r.ceiling > 0 ? "保本采购上限 ¥" + r.ceiling.toFixed(2) : "当前费用下零采购成本也无法盈利"
+          }}</small><strong>单件 {{ r.result.calc.profit.toFixed(2) }} 美元</strong>
+          <span>{{ r.result.calc.margin?.toFixed(1) }}%</span>
+          <small
+            >整批售完 {{ r.result.total?.toFixed(2) }} 美元 · 保本售价 ${{
+              r.result.calc.breakEven.toFixed(2)
+            }}</small
+          >
+        </div>
+        <p v-else>请核对采购量、汇率、包装与各项费用。</p>
+        <small>{{ r.risk.level }} · {{ r.risk.reason }}</small>
+      </article>
+    </div>
     <div class="decision24">
       <strong
         >{{ props.demo ? "示例试算 · " : ""
@@ -382,28 +476,73 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
               : "暂无符合条件的同款方案"
         }}</strong
       >
+      <p v-if="!winner && comparisons.length && comparisons.every((r) => r.sku.stock === 0)">
+        匹配规格均缺货，暂缓采购。请确认补货价格和时间。
+      </p>
       <p v-if="selected">
         参考渠道 {{ selected.name }} · {{ boxes }} 箱运费 ¥{{ total.toFixed(2) }}
         {{ verified ? "已手动确认" : "承运待核实" }}
       </p>
       <template v-if="winner"
         ><p>
-          {{ winner.detail.vendor || winner.offer.vendor }} · {{ form.qty }} 件 × ¥{{ winner.yuan }} ·
-          货款与物流 ¥{{ winner.result.budget.toFixed(2) }} · 单件利润 ${{
+          {{ winner.detail.vendor || winner.offer.vendor }} · {{ winner.sku?.name }} · {{ form.qty }} 件 × ¥{{
+            winner.yuan
+          }}
+          · 货款与物流 ¥{{ winner.result.budget.toFixed(2) }} · 单件利润 ${{
             winner.result.calc.profit.toFixed(2)
           }}
-          · 利润率 {{ winner.result.calc.margin.toFixed(1) }}%
+          · 利润率 {{ winner.result.calc.margin?.toFixed(1) }}%
         </p>
         <button @click="emit('choose', winner.offer.id)">查看推荐货源</button></template
       >
       <small
-        >只比较疑似同款、综合分
-        ≥75、档位明确且达到目标利润率的货源。沿用上方汇率、国内运费、附加费与销售费用，用询价替换公斤运价，优先单件利润，同利润选高分。下单前核实样品、计量单位、授权和带电费用。</small
+        >只比较疑似同款、综合分 ≥75、已读取的 SKU
+        库存充足、档位明确且达到目标利润率的货源。沿用上方汇率、国内运费、附加费与销售费用，有询价时替换公斤运价，优先单件利润，同利润选高分。下单前核实样品、计量单位、授权和带电费用。</small
       >
     </div>
   </section>
 </template>
 <style scoped>
+.cards26 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(315px, 100%), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.cards26 .warn {
+  margin-left: 8px;
+}
+.cards26 article {
+  border: 1px solid #dbe7e1;
+  padding: 16px;
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.cards26 button {
+  color: #086551;
+  background: none;
+  border: none;
+  text-align: left;
+  padding: 0;
+  height: auto;
+  white-space: normal;
+  margin-bottom: 8px;
+}
+.profit26 {
+  background: #eef8f4;
+  color: #09674e;
+  padding: 12px;
+  border-radius: 10px;
+  margin: 10px 0;
+}
+.profit26 span {
+  margin-left: 12px;
+}
+.loss {
+  background: #fff4ed;
+  color: #a23e20;
+}
+
 .filters25 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));

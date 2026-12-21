@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from .library import dump, now
+from .specs import match_spec, read_skus
 from .model.client import ENV_FILE, ModelClient, ModelError
 
 
@@ -62,6 +63,7 @@ def collect(service, code):
                 if blocks and "商品属性" in body:
                     result = parse_detail(page.title, body, blocks)
                     if result["tiers"]:
+                        result["skus"]=read_skus(page)
                         return result
             if not waiting and re.search("安全验证|滑动验证|请登录后|扫码登录|login[.]",page.title+page.url+body[:350]):
                 waiting, end = True, monotonic()+240
@@ -96,6 +98,7 @@ def handle(source, key, data):
     offer = next((o for o in source.handle(dict(action="view",product=key))["items"] if o["id"]==code),None)
     if not offer or not re.fullmatch(r"\d+",code):
         raise ValueError("请重新选择已采集的货源")
+    product={}
     identity={}
     images = ["",offer["image"]]
     with source.library.db() as db:
@@ -108,31 +111,47 @@ def handle(source, key, data):
                 fields=product.get("product_details") or {}
                 for section in [fields,*fields.values()] if isinstance(fields,dict) else []:
                     if isinstance(section,dict):
-                        for name in ("Brand","Brand Name","Model Number","Model Name"):
+                        for name in ("Brand","Brand Name","Model Number","Model Name","Color","Size","Style"):
                             if section.get(name):
                                 identity[name]=str(section[name])[:90]
                 images[0]=(product.get("images") or [""])[0]
         pair=dump([key,code,images])
+        row=db.execute("SELECT payload FROM offer_reviews WHERE id=?",(code,)).fetchone()
+        detail=json.loads(row[0]) if row else {}
+        title=product.get("title") or product.get("search_title")
+        spec_key=dump(["sku",key,code,title,identity,detail.get("at"),detail.get("skus")])
         if action=="inspect":
             def read(k):
                 r=db.execute("SELECT payload FROM offer_reviews WHERE id=?",(k,)).fetchone()
                 return json.loads(r[0]) if r else None
-            return dict(detail=read(code),vision=read(pair),target=images[0],identity=identity)
+            return dict(detail=detail or None,spec=read(spec_key),vision=read(pair),target=images[0],identity=identity)
     service=source.service
-    ai=action=="vision"
-    if ai and not all(images):
+    ai=action in ("vision","spec")
+    if action=="vision" and not all(images):
         raise ValueError("需要已入库的商品主图和货源图")
     lock=service.analysis_lock if ai else service.collection_lock
     task="analysis" if ai else "research"
     if not lock.acquire(False):
         raise ValueError("已有任务进行中，请稍后再试")
     try:
+        if action=="spec":
+            service.workspace.set_progress(task,"AI 正在核对型号、版本与颜色")
+            if not title:
+                raise ValueError("缺少目标商品资料")
+            result=match_spec(title,identity,detail)
+            with source.library.db() as db:
+                db.execute("INSERT OR REPLACE INTO offer_reviews VALUES(?,?)",(spec_key,dump(result)))
+            return result
         service.workspace.set_progress(task,"AI 视觉比对" if ai else "读取 1688 详情与阶梯价")
         result=vision(images) if ai else collect(service,code)
         with source.library.db() as db:
             db.execute("INSERT OR REPLACE INTO offer_reviews VALUES(?,?)",(pair if ai else code,dump(result)))
         return result
+    except ValueError:
+        raise
     except ModelError as exc:
+        if action=="spec":
+            raise ValueError(str(exc)) from exc
         raise ValueError(f"{exc}，请核对 config/.env 中的 LLM_VISION_MODEL 是否支持图片") from exc
     except Exception as exc:
         raise ValueError("无法完成图片比对，请核实图片与视觉模型配置" if ai else "未获得有效详情报价，请核对 1688 原页。原记录已保留") from exc

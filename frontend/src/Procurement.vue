@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted } from "vue";
 import { api, dateText } from "./model";
+import { supplierRisk, skuIssue } from "./batch.js";
 import { estimate, photo } from "./supply.js";
 const props = defineProps<{
   product: { id: string; title: string; price: number | null };
@@ -12,6 +13,7 @@ const props = defineProps<{
 const emit = defineEmits<{ reviewed: []; quote: [number] }>();
 type Tier = { low: number; high: number | null; yuan: number; unit: string; range: string[] };
 type Detail = {
+  skus?: { name: string; stock: number | null; yuan: number | null; dimension: string; partial: boolean }[];
   tiers: Tier[];
   vendor: string;
   attributes: string;
@@ -20,6 +22,7 @@ type Detail = {
   badge: string;
   evidence: Record<string, { value: string; passed: boolean }>;
 };
+const spec = ref<{ index: number; at: string; model: string }>();
 const detail = ref<Detail>(),
   vision = ref<{ reason: string; verdict: string; model: string; at: string }>(),
   targetImage = ref(""),
@@ -33,8 +36,12 @@ async function run(action: string) {
     if (action === "inspect") {
       targetImage.value = data.target;
       detail.value = data.detail;
+      spec.value = data.spec;
       vision.value = data.vision;
-    } else if (action === "detail") detail.value = data;
+    } else if (action === "detail") {
+      detail.value = data;
+      spec.value = undefined;
+    } else if (action === "spec") spec.value = data;
     else vision.value = data;
     if (action !== "inspect") emit("reviewed");
   } catch (e) {
@@ -84,7 +91,20 @@ function add() {
     divisor: props.form.divisor,
   });
 }
-const price = computed(() => (tier.value && !tier.value.range.length ? tier.value.yuan : props.price));
+const sku = computed(() => detail.value?.skus?.[spec.value?.index ?? -1]);
+const risk = computed(() => supplierRisk(detail.value));
+const warning = computed(() => (detail.value?.skus?.length ? skuIssue(sku.value, props.form.qty) : ""));
+const price = computed(() =>
+  detail.value?.skus?.length
+    ? sku.value && !sku.value.partial
+      ? detail.value.tiers.length > 1 && tier.value && !tier.value.range.length
+        ? tier.value.yuan
+        : sku.value.yuan
+      : null
+    : tier.value && !tier.value.range.length
+      ? tier.value.yuan
+      : props.price,
+);
 const ranking = computed(() => {
   if (detail.value && !tier.value) return [];
   const rows = [{ name: "当前渠道", days: "" }, ...routes.value];
@@ -108,19 +128,22 @@ const plan = computed(() => {
   const stop = vision.value?.verdict === "不同";
   return [
     props.demo ? "示例试算 · 不用于下单" : "采购预案 · 以供应商和物流商确认报价为准",
+    "供应商" + risk.value.level + " · " + risk.value.reason,
+    sku.value ? "匹配规格 · " + sku.value.name : "",
     stop
       ? "排除同款采购，建议更换货源。"
-      : !detail.value
-        ? "先核对详情与起订量。"
-        : !tier.value
-          ? "采购数量未匹配报价档位。"
-          : tier.value.range.length
-            ? "请先按具体规格确认单价。"
-            : c?.margin == null
-              ? "请补全售价、汇率、包装和费用。"
-              : c.margin < Number(props.form.target)
-                ? "未达目标利润率，建议议价或调整物流。"
-                : "测算达到目标，先索样核对型号、授权与质检报告。",
+      : warning.value ||
+        (!detail.value
+          ? "先核对详情与起订量。"
+          : !tier.value
+            ? "采购数量未匹配报价档位。"
+            : !sku.value && tier.value.range.length
+              ? "请先按具体规格确认单价。"
+              : c?.margin == null
+                ? "请补全售价、汇率、包装和费用。"
+                : c.margin < Number(props.form.target)
+                  ? "未达目标利润率，建议议价或调整物流。"
+                  : "测算达到目标，先索样核对型号、授权与质检报告。"),
     props.product.title + " · " + props.product.id,
     (detail.value?.vendor || props.offer.vendor) + " · " + grade.value,
     (detail.value?.title || props.offer.title) + " · " + props.offer.url,
@@ -137,7 +160,7 @@ const plan = computed(() => {
         " 件 × ¥" +
         price.value +
         "（" +
-        (tier.value && !tier.value.range.length ? "详情档位" : "表单参考价") +
+        (sku.value ? "SKU 报价" : tier.value && !tier.value.range.length ? "详情档位" : "表单参考价") +
         "） · 汇率 " +
         props.form.rate +
         " 元/美元"
@@ -217,6 +240,27 @@ function download() {
         <summary>查看商品属性</summary>
         <pre>{{ detail.attributes }}</pre>
       </details>
+      <p>
+        <b>供应商{{ risk.level }}</b> · {{ risk.reason }}
+      </p>
+      <h4>规格与库存</h4>
+      <template v-if="detail.skus?.length">
+        <div class="tiers">
+          <div v-for="(s, i) in detail.skus" :key="i" :class="{ chosen: s === sku }">
+            {{ s.dimension }} · {{ s.name }} {{ s === sku ? " · AI 匹配" : "" }}
+            <strong>{{ s.yuan ? "¥" + s.yuan : "价格待核" }}</strong><small>{{
+              s.partial ? "仅当前维度 · 待核" : s.stock === 0 ? "缺货" : "库存 " + (s.stock ?? "待核")
+            }}</small>
+          </div>
+        </div>
+        <button class="match26" :disabled="!!busy" @click="run('spec')">
+          {{ busy === "spec" ? "正在核对…" : "AI 匹配目标规格" }}
+        </button>
+        <small>发送商品名称、目标属性和货源规格给已配置的模型。仅识别对应选项，版本与授权需另行确认。</small>
+        <p v-if="spec" class="warn">
+          {{ spec.index < 0 ? "未找到可靠匹配项" : warning }} · {{ spec.model }} · {{ dateText(spec.at) }}
+        </p> </template
+      ><small v-else>未读取到独立规格，请更新详情或核对原页。</small>
       <h4>阶梯报价 · {{ dateText(detail.at) }}</h4>
       <div class="tiers">
         <div v-for="t in detail.tiers" :key="t.low" :class="{ chosen: t === tier }">
@@ -224,7 +268,8 @@ function download() {
           }}<strong>¥{{ t.range.length ? t.range.join("–") : t.yuan }}</strong>
         </div>
       </div>
-      <button v-if="tier && !tier.range.length" @click="emit('quote', tier.yuan)">
+      <small v-if="detail.skus?.length">下方方案采用匹配规格价，缺货时仅供试算。上方手动测算独立保留。</small>
+      <button v-else-if="tier && !tier.range.length" @click="emit('quote', tier.yuan)">
         将当前档单价填入上方测算
       </button>
       <small v-else>{{ tier ? "规格价格不一，方案暂用表单价" : "请调整上方采购数量" }}</small>
