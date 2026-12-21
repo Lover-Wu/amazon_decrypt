@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Procurement from "./Procurement.vue";
 import { computed, ref, onMounted, onUnmounted } from "vue";
 import { api, dateText, library, type Product } from "./model";
 import { logistics, expenses, estimate, photo, signature, similarity } from "./supply.js";
@@ -97,6 +98,9 @@ const values = computed(() =>
 );
 const fmt = (n?: number | null, unit = "$") => (n == null ? "—" : unit + n.toFixed(2));
 let generation = 0;
+function showPurchase() {
+  document.getElementById("purchase23")?.scrollIntoView({ behavior: "smooth" });
+}
 function pick(o: Offer) {
   selected.value = o.id;
   price.value = o.yuan;
@@ -263,7 +267,7 @@ onUnmounted(() => {
         <img v-if="base" :src="custom || photo(base)" alt="目标商品" />
         <div>
           <h2>1688 货源对比</h2>
-          <small>目标售价 {{ fmt(product.price) }} · 仅在本机比较图片</small>
+          <small>目标售价 {{ fmt(product.price) }} · 列表相似度在本机计算</small>
         </div>
         <label class="upload"
           ><Upload />换参考图<input
@@ -341,6 +345,7 @@ onUnmounted(() => {
         <h2>到仓成本与利润</h2>
         <button @click="example">填入示例费用</button>
       </div>
+      <button v-if="best" @click="showPurchase">查看阶梯价、AI 识别与采购方案 ↓</button>
       <p v-if="best">已选 {{ best.vendor }} · {{ best.title }}</p>
       <p v-if="demo" class="alert">当前含示例参数，仅作敏感性试算。请核实重量、运价及全部费用。</p>
       <div class="row wrap">
@@ -405,6 +410,16 @@ onUnmounted(() => {
       </div>
       <p class="notice" v-if="note">{{ note }}</p>
     </div>
+    <Procurement
+      v-if="best"
+      :key="product.id + best.id + best.image"
+      :product="product"
+      :offer="best"
+      :form="form"
+      :demo="demo"
+      :price="price"
+      @quote="price = $event"
+    />
   </section>
 </template>
 <style scoped>

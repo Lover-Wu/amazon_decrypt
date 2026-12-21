@@ -81,7 +81,7 @@ def parse_offer(card):
                 url=f"https://detail.1688.com/offer/{code[1]}.html")
 
 
-def search(service, term, limit):
+def supply_browser(service):
     from .scraping.collection import ChromiumOptions, ChromiumPage, default_chrome_path
     home = service.workspace.path.parent / ".supply-browser_data"
     with socket() as port:
@@ -90,7 +90,11 @@ def search(service, term, limit):
     opts.set_user_data_path(str(home.resolve()))
     opts.set_browser_path(str(service.browser_path or default_chrome_path()))
     opts.set_argument("--start-minimized")
-    page = ChromiumPage(opts)
+    return ChromiumPage(opts)
+
+
+def search(service, term, limit):
+    page = supply_browser(service)
     try:
         url = "https://s.1688.com/selloffer/offer_search.htm?keywords="+quote(term, encoding="gbk")
         page.get(url, timeout=35, retry=0)
@@ -139,6 +143,7 @@ class Sourcing:
     def __init__(self, library, service):
         self.library, self.service = library, service
         with library.db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS offer_reviews(id TEXT PRIMARY KEY,payload TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS supply_searches(product TEXT PRIMARY KEY,payload TEXT)")
 
     def handle(self, data):
@@ -148,6 +153,9 @@ class Sourcing:
         key = data.get("product")
         if not isinstance(key,str) or not 0<len(key)<=300:
             raise ValueError("请选择目标商品")
+        if action in ("inspect","detail","vision"):
+            from .procurement import handle
+            return handle(self,key,data)
         if action=="view":
             with self.library.db() as db:
                 row=db.execute("SELECT payload FROM supply_searches WHERE product=?",(key,)).fetchone()
