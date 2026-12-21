@@ -181,7 +181,7 @@ function download() {
   <section id="purchase23" class="card procurement">
     <div class="row wrap">
       <h3>采购研究</h3>
-      <small>V2.3</small><a :href="offer.url" target="_blank" rel="noopener">1688 原页 ↗</a>
+      <small>单品核验</small><a :href="offer.url" target="_blank" rel="noopener">1688 原页 ↗</a>
     </div>
     <div class="pair23">
       <figure v-for="(url, index) in [targetImage, offer.image]" :key="index">

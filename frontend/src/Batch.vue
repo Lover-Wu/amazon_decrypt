@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from "vue";
+import { csv, matchEvidence } from "./matching.js";
 import { api, dateText } from "./model";
 import { availableRates, evaluate, shortlist } from "./batch.js";
-type Offer = { id: string; title: string; vendor: string; url: string };
+type Offer = { origin?: string; id: string; title: string; vendor: string; url: string };
 type Rate = { name: string; days: string; kg: number; yuan: number };
 const props = defineProps<{
-  product: { id: string; price: number | null };
+  product: { title: string; id: string; price: number | null };
   items: Offer[];
   form: Record<string, number | string>;
   demo: boolean;
@@ -134,8 +135,110 @@ const ranking = computed(() =>
         (b.score ?? -1) - (a.score ?? -1) || b.count - a.count || (a.yuan ?? Infinity) - (b.yuan ?? Infinity),
     ),
 );
+const minScore = ref(0),
+  confidence = ref(0),
+  ceiling = ref<number | string>(""),
+  mode = ref("全部"),
+  order = ref("同款优先");
+const filtered = computed(() => {
+  const list = ranking.value
+    .map((r) => {
+      const proof = matchEvidence(props.product.title, r.offer, records.value[r.offer.id]);
+      const issue = failures.value[r.offer.id]
+        ? "待重试"
+        : proof.blocked
+          ? "排除不同款或配件"
+          : r.issue || (proof.points < 75 ? "同款依据不足" : "");
+      return { ...r, proof, issue };
+    })
+    .filter(
+      (r) =>
+        (!minScore.value || (r.score ?? -1) >= minScore.value) &&
+        r.proof.points >= confidence.value &&
+        (!ceiling.value || (r.yuan && r.yuan <= Number(ceiling.value))) &&
+        (mode.value === "全部" ||
+          (mode.value === "可询样" && !r.issue) ||
+          (mode.value === "疑似同款" && r.verdict === "疑似同款" && !r.proof.blocked)),
+    );
+  return order.value === "同款优先" ? list.sort((a, b) => b.proof.points - a.proof.points) : list;
+});
+function download() {
+  const rows = [
+    ["采购研究 V2.5", props.product.title, props.product.id, new Date().toLocaleString("zh-CN")],
+    [
+      "采购件数",
+      props.form.qty,
+      "目标售价 USD",
+      props.product.price,
+      "汇率",
+      props.form.rate,
+      "示例参数",
+      props.demo ? "是" : "否",
+    ],
+    [
+      "物流渠道",
+      selected.value?.name || "未询价",
+      "整批基础运费 CNY",
+      total.value || "待核",
+      "承运",
+      verified.value ? "已手动确认" : "未核实",
+      "报价时间",
+      quote.value?.key === signature.value ? quote.value?.at : "",
+    ],
+    [
+      "方案",
+      winner.value?.offer.url || "当前筛选无合格候选",
+      "结论",
+      winner.value ? "优先询样，核实授权、规格、税费与运费" : "暂缓采购，核实未通过项",
+    ],
+    ["同款分仅反映证据完整度，不能证明真伪或授权。以下为当前筛选结果。"],
+    [
+      "供应商",
+      "货源标题",
+      "来源",
+      "供应商分",
+      "披露指标数",
+      "详情属性",
+      "同款分",
+      "依据",
+      "AI 判断",
+      "AI 说明",
+      "详情单价 CNY",
+      "货款与物流 CNY",
+      "单件利润 USD",
+      "利润率 %",
+      "采购筛选",
+      "详情采集时间",
+      "商品链接",
+    ],
+    ...filtered.value.map((r) => [
+      r.detail?.vendor || r.offer.vendor,
+      r.offer.title,
+      r.offer.origin || "关键词",
+      r.score,
+      r.count,
+      r.detail?.attributes,
+      r.proof.points,
+      r.proof.reason,
+      r.verdict,
+      records.value[r.offer.id]?.vision?.reason,
+      r.yuan || r.range?.join("–"),
+      r.result?.budget.toFixed(2),
+      r.result?.calc?.profit?.toFixed(2),
+      r.result?.calc?.margin?.toFixed(2),
+      r.issue || "可询样",
+      r.detail?.at,
+      r.offer.url,
+    ]),
+  ];
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv(rows)], { type: "text/csv;charset=utf-8" }));
+  a.download = "采购方案-" + props.product.id.split("/").pop() + ".csv";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
 const winner = computed(() =>
-  busy.value ? undefined : shortlist(ranking.value.filter((r) => !failures.value[r.offer.id])),
+  busy.value ? undefined : shortlist(filtered.value.filter((r) => !failures.value[r.offer.id])),
 );
 const verified = computed(() => selected.value && confirmed.value === token(selected.value));
 </script>
@@ -143,7 +246,7 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
   <section class="card batch24">
     <div class="heading24">
       <h2>批量采购研究</h2>
-      <small>V2.4 · {{ items.length }} 个货源</small>
+      <small>V2.5 · {{ items.length }} 个货源</small>
     </div>
     <div class="bar">
       <label
@@ -165,7 +268,35 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
       会向已配置模型发送商品主图与货源图，可能产生费用。离开页面将停止后续处理。</small
     >
     <p class="progress24" aria-live="polite">{{ busy }} {{ progress }}</p>
-    <h3>供应商综合排名</h3>
+    <div class="heading24">
+      <h3>供应商综合排名 · {{ filtered.length }} / {{ items.length }}</h3>
+      <button class="export25" :disabled="!!busy || !filtered.length" @click="download">
+        导出采购方案 CSV
+      </button>
+    </div>
+    <div class="filters25">
+      <label
+        >排序<select v-model="order">
+          <option>同款优先</option>
+          <option>供应商优先</option>
+        </select></label
+      >
+      <label
+        >智能筛选<select class="mode25" v-model="mode">
+          <option>全部</option>
+          <option>疑似同款</option>
+          <option>可询样</option>
+        </select></label
+      >
+      <label>供应商最低分<input type="number" min="0" max="100" v-model="minScore" /></label>
+      <label>同款最低分<input type="number" min="0" max="100" v-model="confidence" /></label>
+      <label>单价上限 ¥<input type="number" min="0" v-model="ceiling" placeholder="不限，区间待核" /></label>
+    </div>
+    <small
+      >同款置信度按型号名称 25、详情型号 25、品牌词 10（优先核对详情品牌）、视觉判断最高 40
+      分计。分数代表证据匹配程度，不能证明正品或授权。筛选影响推荐与导出，批量任务按上方货源列表执行。</small
+    >
+    <p v-if="!filtered.length">暂无符合条件的货源，请调整筛选条件。</p>
     <small
       >按货源列示，入驻 ≥3 年、回头率 ≥30%、品质达标率 ≥98%、支揽率 ≥95% 各计 25
       分。缺失不加分，不足两项暂不排名。点击行查看详情。</small
@@ -177,16 +308,14 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
             <th>供应商</th>
             <th>综合分</th>
             <th>单价</th>
-            <th>视觉判断</th>
+            <th>同款置信度</th>
             <th>采购筛选</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(r, i) in ranking" :key="r.offer.id" @click="emit('choose', r.offer.id)">
+          <tr v-for="(r, i) in filtered" :key="r.offer.id" @click="emit('choose', r.offer.id)">
             <td>
-              <button>
-                {{ r.score == null ? "" : i + 1 + " · "
-                }}{{ r.detail?.vendor || r.offer.vendor || r.offer.title }}</button
+              <button>{{ i + 1 + " · " }}{{ r.detail?.vendor || r.offer.vendor || r.offer.title }}</button
               ><small>{{ r.offer.id }} · {{ r.detail?.at ? dateText(r.detail.at) : "待采集" }}</small
               ><small class="warn" v-if="failures[r.offer.id]"
                 >{{ failures[r.offer.id] }} · 旧数据仅供参考</small
@@ -196,7 +325,10 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
               {{ r.score ?? "—" }}<small>披露 {{ r.count }}/4</small>
             </td>
             <td>{{ r.yuan ? "¥" + r.yuan : r.range?.length ? "¥" + r.range.join("–") : "—" }}</td>
-            <td>{{ r.verdict }}</td>
+            <td class="proof25">
+              <b>{{ r.proof.points }} 分 · {{ r.verdict }}</b
+              ><small>{{ r.proof.reason }}</small>
+            </td>
             <td>{{ failures[r.offer.id] ? "待重试" : r.issue || "可询样" }}</td>
           </tr>
         </tbody>
@@ -272,6 +404,29 @@ const verified = computed(() => selected.value && confirmed.value === token(sele
   </section>
 </template>
 <style scoped>
+.filters25 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+.filters25 input,
+.filters25 select {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  margin-top: 4px;
+}
+.proof25 {
+  max-width: 250px;
+  white-space: normal;
+  color: #07654f;
+}
+.export25 {
+  color: #075d4b;
+  background: #e7f6ef;
+}
+
 .batch24 {
   grid-column: 1/-1;
   min-width: 0;

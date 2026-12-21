@@ -159,6 +159,9 @@ class Sourcing:
         if action in ("inspect","detail","vision"):
             from .procurement import handle
             return handle(self,key,data)
+        if action in ("picture","expand"):
+            from .discovery import discover
+            return discover(self,key,action,data.get("limit"))
         if action=="view":
             with self.library.db() as db:
                 row=db.execute("SELECT payload FROM supply_searches WHERE product=?",(key,)).fetchone()

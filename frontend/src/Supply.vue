@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { matchEvidence } from "./matching.js";
 import Batch from "./Batch.vue";
 import { nextTick } from "vue";
 import Procurement from "./Procurement.vue";
@@ -15,6 +16,8 @@ type Offer = {
   yuan: number;
   moq?: number;
   score?: number;
+  origin?: string;
+  promo?: string;
 };
 const props = defineProps<{
   product: { id: string; title: string; price: number | null; original?: Product; keyword?: string };
@@ -82,6 +85,7 @@ async function localCompare() {
     active.value = "";
   }
 }
+const discovery = ref("");
 const best = computed(() => items.value.find((i) => i.id === selected.value));
 const result = computed(() => estimate(props.product.price, price.value, form.value, best.value?.moq));
 const values = computed(() =>
@@ -91,11 +95,16 @@ const values = computed(() =>
       stats: estimate(props.product.price, o.id === selected.value ? price.value : o.yuan, form.value, o.moq),
     }))
     .sort((a, b) =>
-      sort.value === "人民币价格"
-        ? a.yuan - b.yuan
-        : sort.value === "单件利润"
-          ? (b.stats?.calc?.profit ?? -Infinity) - (a.stats?.calc?.profit ?? -Infinity)
-          : (b.score ?? -1) - (a.score ?? -1),
+      sort.value === "同款线索"
+        ? matchEvidence(props.product.title, b, null).points -
+            matchEvidence(props.product.title, a, null).points ||
+          Number(!!b.origin) - Number(!!a.origin) ||
+          (b.score ?? -1) - (a.score ?? -1)
+        : sort.value === "人民币价格"
+          ? a.yuan - b.yuan
+          : sort.value === "单件利润"
+            ? (b.stats?.calc?.profit ?? -Infinity) - (a.stats?.calc?.profit ?? -Infinity)
+            : (b.score ?? -1) - (a.score ?? -1),
     ),
 );
 const fmt = (n?: number | null, unit = "$") => (n == null ? "—" : unit + n.toFixed(2));
@@ -163,7 +172,14 @@ function upload(e: Event) {
   void compare();
 }
 async function load(action: string) {
-  active.value = action === "search" ? "正在搜索 1688" : "正在读取";
+  active.value =
+    action === "picture"
+      ? "正在以图搜款"
+      : action === "expand"
+        ? "AI 正在扩搜"
+        : action === "search"
+          ? "正在搜索 1688"
+          : "正在读取";
   error.value = note.value = "";
   try {
     const res = await api("sourcing", {
@@ -173,6 +189,16 @@ async function load(action: string) {
       action,
     });
     items.value = res.items;
+    const d = res.discovery;
+    discovery.value = d
+      ? "上次扩展 · " +
+        d.terms.join(" / ") +
+        " · 新增 " +
+        d.count +
+        " 件" +
+        (d.failed.length ? " · 未命中 " + d.failed.join(" / ") : "")
+      : "";
+    if (d) sort.value = "同款线索";
     stamp.value = res.at;
     last.value = res.term;
     if (res.term) term.value = res.term;
@@ -318,11 +344,21 @@ onUnmounted(() => {
         <label>件数 <input type="number" required min="1" max="30" v-model.number="limit" /></label>
         <button class="primary" :disabled="!!active"><Search />{{ active || "搜索货源" }}</button>
       </form>
+      <div class="tools25">
+        <button class="image25" :disabled="!!active" @click="load('picture')">1688 以图搜款</button
+        ><button class="expand25" :disabled="!!active" @click="load('expand')">AI 自动扩搜</button>
+      </div>
+      <small
+        >图搜会将入库主图发送至
+        1688，临时参考图仅用于本机对比。扩搜会将标题交给模型，分组搜索并去重追加。件数为新增上限。</small
+      >
+      <p v-if="discovery" class="notice">{{ discovery }}</p>
       <p v-if="error" class="alert">{{ error }}</p>
       <template v-if="items.length">
         <div class="row wrap">
           <small>{{ last }} · {{ items.length }} 件 · {{ dateText(stamp) }}</small
           ><select aria-label="排序" v-model="sort">
+            <option>同款线索</option>
             <option>图片相似度</option>
             <option>人民币价格</option>
             <option>单件利润</option>
@@ -451,6 +487,16 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
+.tools25 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.tools25 button {
+  color: #07664e;
+  background: #ebf7f2;
+}
 .local22 {
   margin-top: 12px;
 }

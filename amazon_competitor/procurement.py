@@ -96,6 +96,7 @@ def handle(source, key, data):
     offer = next((o for o in source.handle(dict(action="view",product=key))["items"] if o["id"]==code),None)
     if not offer or not re.fullmatch(r"\d+",code):
         raise ValueError("请重新选择已采集的货源")
+    identity={}
     images = ["",offer["image"]]
     with source.library.db() as db:
         if key.count("/")==2:
@@ -103,13 +104,20 @@ def handle(source, key, data):
             row=db.execute("""select s.payload from snapshots s join batches b on b.id=s.batch
                 where s.asin=? and s.market=? and s.region=? order by b.collected desc limit 1""",(asin,market,region)).fetchone()
             if row:
-                images[0]=(json.loads(row[0]).get("images") or [""])[0]
+                product=json.loads(row[0])
+                fields=product.get("product_details") or {}
+                for section in [fields,*fields.values()] if isinstance(fields,dict) else []:
+                    if isinstance(section,dict):
+                        for name in ("Brand","Brand Name","Model Number","Model Name"):
+                            if section.get(name):
+                                identity[name]=str(section[name])[:90]
+                images[0]=(product.get("images") or [""])[0]
         pair=dump([key,code,images])
         if action=="inspect":
             def read(k):
                 r=db.execute("SELECT payload FROM offer_reviews WHERE id=?",(k,)).fetchone()
                 return json.loads(r[0]) if r else None
-            return dict(detail=read(code),vision=read(pair),target=images[0])
+            return dict(detail=read(code),vision=read(pair),target=images[0],identity=identity)
     service=source.service
     ai=action=="vision"
     if ai and not all(images):
