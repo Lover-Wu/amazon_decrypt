@@ -9,7 +9,7 @@ const props = defineProps<{
   demo: boolean;
   price: number | string;
 }>();
-const emit = defineEmits<{ quote: [number] }>();
+const emit = defineEmits<{ reviewed: []; quote: [number] }>();
 type Tier = { low: number; high: number | null; yuan: number; unit: string; range: string[] };
 type Detail = {
   tiers: Tier[];
@@ -36,6 +36,7 @@ async function run(action: string) {
       vision.value = data.vision;
     } else if (action === "detail") detail.value = data;
     else vision.value = data;
+    if (action !== "inspect") emit("reviewed");
   } catch (e) {
     error.value = String(e);
   } finally {
@@ -188,8 +189,7 @@ function download() {
         <figcaption>{{ index ? "货源图" : "入库主图" }}</figcaption>
       </figure>
       <div>
-        <strong>{{ detail?.title || offer.title }}</strong
-        ><small>{{ product.title }}</small>
+        <strong>{{ detail?.title || offer.title }}</strong><small>{{ product.title }}</small>
       </div>
     </div>
     <div class="row wrap">

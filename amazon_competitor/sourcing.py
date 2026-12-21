@@ -148,6 +148,9 @@ class Sourcing:
 
     def handle(self, data):
         action = data.get("action")
+        if action=="freight":
+            from .freight import freight
+            return freight(data)
         if action=="exchange":
             return exchange()
         key = data.get("product")

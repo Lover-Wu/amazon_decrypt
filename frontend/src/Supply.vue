@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Batch from "./Batch.vue";
+import { nextTick } from "vue";
 import Procurement from "./Procurement.vue";
 import { computed, ref, onMounted, onUnmounted } from "vue";
 import { api, dateText, library, type Product } from "./model";
@@ -98,6 +100,16 @@ const values = computed(() =>
 );
 const fmt = (n?: number | null, unit = "$") => (n == null ? "—" : unit + n.toFixed(2));
 let generation = 0;
+const batchPanel = ref<InstanceType<typeof Batch>>();
+const revision = ref(0);
+async function choose(id: string) {
+  const o = items.value.find((v) => v.id === id);
+  if (o) {
+    pick(o);
+    await nextTick();
+    showPurchase();
+  }
+}
 function showPurchase() {
   document.getElementById("purchase23")?.scrollIntoView({ behavior: "smooth" });
 }
@@ -410,9 +422,25 @@ onUnmounted(() => {
       </div>
       <p class="notice" v-if="note">{{ note }}</p>
     </div>
+    <Batch
+      v-if="items.length"
+      ref="batchPanel"
+      :key="product.id + stamp"
+      :product="product"
+      :items="values"
+      :form="form"
+      :demo="demo"
+      @choose="choose"
+      @updated="
+        (id) => {
+          if (id === selected) revision++;
+        }
+      "
+    />
     <Procurement
       v-if="best"
-      :key="product.id + best.id + best.image"
+      :key="product.id + best.id + best.image + revision"
+      @reviewed="batchPanel?.inspect(best!.id)"
       :product="product"
       :offer="best"
       :form="form"
