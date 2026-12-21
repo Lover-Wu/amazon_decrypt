@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Supply from "./Supply.vue";
 import { nextTick, computed, ref, onMounted, watch } from "vue";
 import { Sparkles, ArrowRight, Download, Upload } from "lucide-vue-next";
 import { reload, aliases, library, api, key, dateText, type Product } from "./model";
@@ -49,7 +50,7 @@ const props = defineProps<{ zip: string }>();
 defineEmits<{ detail: [Product[]] }>();
 const data = ref<Data>({ external: [], costs: {}, quotes: [], reports: [] });
 const tab = ref("智能选品"),
-  tabs = ["智能选品", "多站采集", "利润测算", "店铺研究", "关键词研究", "供应链", "多平台导入"];
+  tabs = ["智能选品", "多站采集", "1688 找货", "利润测算", "店铺研究", "关键词研究", "供应链", "多平台导入"];
 const market = ref(""),
   region = ref(props.zip || "36003"),
   search = ref(""),
@@ -595,6 +596,7 @@ onMounted(async () => {
                 <td>
                   <button class="link" @click="choose(p, '利润测算')">测算</button
                   ><button class="link" @click="choose(p, '供应链')">比价</button>
+                  <button class="link" @click="choose(p, '1688 找货')">找货</button>
                 </td>
               </tr>
             </tbody>
@@ -603,13 +605,25 @@ onMounted(async () => {
         <p v-if="!rows.length">没有符合条件的商品，请调整邮编或筛选条件。</p>
       </div></template
     >
-    <template v-else-if="tab === '利润测算' || tab === '供应链'">
+    <template v-else-if="['利润测算', '供应链', '1688 找货'].includes(tab)">
       <select class="product" v-model="target" aria-label="选择商品">
         <option v-for="p in scope" :key="p.id" :value="p.id">
           {{ p.market }} · {{ p.region }} · {{ p.asin }} · {{ p.title }}
         </option>
       </select>
       <p v-if="!current" class="notice">请先选择有数据的平台与邮编。</p>
+      <Supply
+        v-else-if="tab === '1688 找货'"
+        :key="current.id"
+        :product="current"
+        :saved="data.costs[current.id]"
+        @saved="
+          async () => {
+            await refresh();
+            loadCost();
+          }
+        "
+      />
       <template v-else-if="tab === '利润测算'">
         <form class="card" @submit.prevent="act('cost', { product: target, ...cost })">
           <div class="row wrap">

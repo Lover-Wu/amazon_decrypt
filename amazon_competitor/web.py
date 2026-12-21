@@ -18,6 +18,7 @@ from uuid import uuid4
 from . import WEB_PRODUCT_LIMIT
 from .monitor import Monitor
 from .business import Business, HEADERS
+from .sourcing import Sourcing, image_response
 from .reviews import Reviews, ModelError
 from .web_state import WorkspaceState
 
@@ -330,8 +331,10 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     state = WorkspaceState(path)
     service = ResearchService(state, library, browser_path, headed)
     business = Business(library, service)
+    sourcing = Sourcing(library, service)
     monitor = service.monitor = Monitor(library, service)
     app = FastAPI(lifespan=monitor.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.research_service = service
     dist = ASSETS.parents[1] / "frontend" / "dist"
 
     @app.middleware("http")
@@ -366,6 +369,10 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     @app.get("/api/activity")
     def activity():
         return {**state.activity(), "unread": monitor.unread()}
+
+    @app.get("/api/supply-image")
+    def supply_image(url: str):
+        return image_response(url)
 
     @app.get("/api/business")
     def business_view():
@@ -418,6 +425,8 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "sourcing":
+                return await run_in_threadpool(sourcing.handle, data)
             if action == "channels":
                 from .channels import handle
                 return await run_in_threadpool(handle,service,data)
