@@ -41,4 +41,3 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(row["days"],[["2026-01-01",25.5,1500]])
         self.assertEqual(row["negative"],2)
         self.assertEqual(row["topic"],("安装",2))
-

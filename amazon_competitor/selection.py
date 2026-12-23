@@ -77,4 +77,3 @@ def observations(db):
         record["days"] = list(record["days"])
         record["topic"] = next(iter(record.pop("topics").most_common(1)), None)
     return {"date": datetime.now(timezone.utc).date().isoformat(), "records": records}
-
