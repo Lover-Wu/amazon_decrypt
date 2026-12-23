@@ -13,6 +13,8 @@ export type Item = {
   rating: number | null;
   reviews: number | null;
   demand: number | null;
+  image?: string;
+  facts?: Record<string, string>;
   source?: string;
   url?: string;
   listed?: string;

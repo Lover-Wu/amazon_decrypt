@@ -83,6 +83,22 @@ class Business:
 
     def handle(self, data):
         action = data.get("action")
+        if action == "compare_images":
+            from .procurement import vision
+            from .sourcing import image_allowed
+            images = data.get("images")
+            if not isinstance(images, list) or len(images) != 2 or not all(
+                isinstance(url, str) and len(url) <= 1500 and image_allowed(url) for url in images
+            ):
+                raise ValueError("请提供两张支持的商品主图")
+            if not self.service.analysis_lock.acquire(False):
+                raise ValueError("已有分析进行中")
+            try:
+                return vision(images)
+            except (ModelError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise ValueError("视觉核对失败，请检查图片与模型配置") from exc
+            finally:
+                self.service.analysis_lock.release()
         if action == "analyze":
             return self.analyze(data.get("items"),data.get("context"))
         with self.library.db() as db:

@@ -55,7 +55,8 @@ return [...cards].slice(0,150).map(el=>{
  const text=s=>get(s)?.textContent.trim()||'';
  const link=get(".su-item-card__title[href]")||get(ebay?'a[href*="/itm/"]':'a[href*="/ip/"]');
  const title=text(ebay?'.s-card__title,.s-item__title,.su-item-card__title':'[data-automation-id="product-title"]');
- return {url:link?.href||'',title,raw:el.innerText.slice(0,2000),
+ const img=get("img[src*='ebayimg.com'],img[src*='walmartimages.com']");
+ return {image:img?.currentSrc||img?.src||'',brand:text('[itemprop="brand"]'),url:link?.href||'',title,raw:el.innerText.slice(0,2000),
  price:text('.s-card__price,.s-item__price'),seller:text('.s-card__seller-info,.s-item__seller-info-text')};
 });
 """
@@ -86,9 +87,17 @@ def normalize(market, card, region, store="", term=""):
     if ebay and store and card.get("seller") and card["seller"].split()[0].lower()!=store.lower():
         return
     ident = sha256(dump([market.casefold(),code[1],region]).encode()).hexdigest()
-    return dict(id="ext-"+ident,market=market,asin=code[1],region=region,title=title[:500],
+    from .sourcing import image_allowed
+    image = card.get("image") or ""
+    facts = {}
+    for field, pattern in {"code":r"\b(?:UPC|EAN|GTIN)\s*:?\s*(\d{8,14})\b",
+                           "model":r"\bModel(?: Number)?\s*:\s*([\w.-]+)"}.items():
+        found = re.search(pattern, raw, re.I)
+        if found:
+            facts[field] = found[1]
+    return dict(image=image if image_allowed(image) else "",facts=facts,id="ext-"+ident,market=market,asin=code[1],region=region,title=title[:500],
                 url="https://www."+SITES[market]+url.path, price=price, listed=amount[:70] if ebay else "",
-                seller=store or re.split(r"\s",card.get("seller") or "")[0],brand="",
+                seller=store or re.split(r"\s",card.get("seller") or "")[0],brand=(card.get("brand") or "")[:100],
                 rating=float(rating[1]) if rating else None,reviews=int(reviews[1].replace(",","")) if reviews else None,
                 demand=None,source="网页采集",keyword=term,store=store)
 

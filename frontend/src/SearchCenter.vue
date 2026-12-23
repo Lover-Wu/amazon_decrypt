@@ -291,6 +291,7 @@ async function run(retry?: Job) {
         <div class="group">
           <a v-if="link(p)" :href="link(p)" target="_blank" rel="noreferrer">商品原页 ↗</a>
           <button @click="$emit('business', p, '1688 找货')">1688 找货</button>
+          <button @click="$emit('business', p, '同款比价')">同款比价</button>
           <button @click="$emit('business', p, '利润测算')">利润测算</button>
           <button v-if="p.original && p.market === sites[0]" @click="$emit('monitor', p.original)">
             加入竞品监控</button
