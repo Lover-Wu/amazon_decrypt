@@ -59,7 +59,7 @@ const locations = computed(() => {
       <h1>调研概览</h1>
       <p>基于本机商品库的最新记录 · Amazon 美国站</p>
     </div>
-    <button class="primary" @click="$emit('navigate', '商品调研')">开始调研 <ArrowUpRight /></button>
+    <button class="primary" @click="$emit('navigate', '全平台搜索')">开始调研 <ArrowUpRight /></button>
   </div>
   <div class="stats">
     <article v-for="item in stats" :key="item.title" class="card stat">

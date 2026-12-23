@@ -17,3 +17,20 @@ class SourcingTests(unittest.TestCase):
         for url in ["http://localhost:8765","https://cbu01.alicdn.com.example.org/img/xxx","https://m.media-amazon.com@localhost/images/I/abc"]:
             self.assertFalse(image_allowed(url))
 
+
+class PreviewTests(unittest.TestCase):
+    def test_preview_does_not_overwrite_supply_search(self):
+        from threading import Lock
+        from unittest.mock import MagicMock, patch
+        from amazon_competitor.sourcing import Sourcing
+        service, library = MagicMock(), MagicMock()
+        service.collection_lock = Lock()
+        source = Sourcing(library, service)
+        library.reset_mock()
+        with patch("amazon_competitor.sourcing.search", return_value=[{"id":"42"}]):
+            res = source.handle(dict(action="preview", term="耳机", limit=1))
+        self.assertEqual(res["items"][0]["id"], "42")
+        library.db.assert_not_called()
+        self.assertFalse(service.collection_lock.locked())
+        with self.assertRaises(ValueError):
+            source.handle(dict(action="search", term="耳机", limit=1))

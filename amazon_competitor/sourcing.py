@@ -154,7 +154,7 @@ class Sourcing:
         if action=="exchange":
             return exchange()
         key = data.get("product")
-        if not isinstance(key,str) or not 0<len(key)<=300:
+        if action!="preview" and (not isinstance(key,str) or not 0<len(key)<=300):
             raise ValueError("请选择目标商品")
         if action in ("inspect","detail","vision","spec"):
             from .procurement import handle
@@ -167,13 +167,15 @@ class Sourcing:
                 row=db.execute("SELECT payload FROM supply_searches WHERE product=?",(key,)).fetchone()
             return json.loads(row[0]) if row else {"items":[]}
         term, limit=data.get("term"),data.get("limit")
-        if action!="search" or not isinstance(term,str) or not 1<=len(term.strip())<=60 or type(limit)!=int or not 1<=limit<=30:
+        if action not in ("search","preview") or not isinstance(term,str) or not 1<=len(term.strip())<=60 or type(limit)!=int or not 1<=limit<=30:
             raise ValueError("请填写关键词和 1–30 件的采集数量")
         if not self.service.collection_lock.acquire(False):
             raise ValueError("已有采集任务，请稍候再试")
         try:
             self.service.workspace.set_progress("research","正在读取 1688 货源 · "+term)
             result=dict(items=search(self.service,term.strip(),limit),term=term.strip(),at=now())
+            if action=="preview":
+                return result
             with self.library.db() as db:
                 db.execute("INSERT OR REPLACE INTO supply_searches VALUES(?,?)",(key,dump(result)))
             return result

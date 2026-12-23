@@ -37,6 +37,23 @@ import {
   type Report,
   type Task,
 } from "./model";
+import SearchCenter from "./SearchCenter.vue";
+import type { Item } from "./catalogItems";
+const center = ref<InstanceType<typeof SearchCenter>>();
+const launch = ref<{ item: Item; tab: string }>();
+function openCenter(item?: Item) {
+  navigate("全平台搜索");
+  if (item) center.value?.shop(item);
+}
+function openBusiness(item: Item, tab: string) {
+  navigate("选品与经营");
+  launch.value = { item, tab };
+}
+async function monitorItem(p: Product) {
+  navigate("竞品监控");
+  await nextTick();
+  monitorPage.value?.addSelection([p]);
+}
 import Business from "./Business.vue";
 import Reviews from "./Reviews.vue";
 const reviewTarget = ref<Product>();
@@ -71,7 +88,7 @@ const menu = [
     items: [
       ["调研概览", LayoutDashboard],
       ["市场大盘", ChartPie],
-      ["商品调研", Search],
+      ["全平台搜索", Search],
       ["商品库", Database],
       ["我的收藏", Star],
     ],
@@ -146,6 +163,7 @@ function navigate(dest: string, restore = false) {
     filter.value = { ...defaults };
     selected.value = [];
   }
+  if (dest === "选品与经营") launch.value = undefined;
   screen.value = dest;
   if (dest === "任务中心") void reload().catch((e) => (error.value = String(e)));
   error.value = "";
@@ -224,7 +242,11 @@ async function open(id: string) {
 }
 function range(low: number, high: number) {
   navigate("商品库");
-  filter.value = { ...defaults, min: String(low), max: isFinite(high) ? (high - 0.01).toFixed(2) : "" };
+  filter.value = {
+    ...defaults,
+    min: String(low),
+    max: isFinite(high) ? (high - 0.01).toFixed(2) : "",
+  };
 }
 function saveSettings() {
   if (
@@ -409,7 +431,13 @@ async function tick() {
   }
   timer = window.setTimeout(
     tick,
-    busy.value || thinking.value || progress.value || aiProgress.value ? 850 : 5000,
+    busy.value ||
+      thinking.value ||
+      progress.value ||
+      aiProgress.value ||
+      (screen.value === "全平台搜索" && center.value?.busy)
+      ? 850
+      : 5000,
   );
 }
 onMounted(async () => {
@@ -425,7 +453,12 @@ onMounted(async () => {
     ]);
     aliases.value = terms;
     favorites.value = favorites.value.map((p) =>
-      p.region ? p : { ...p, region: library.value.products.find((x) => x.asin === p.asin)?.region || "" },
+      p.region
+        ? p
+        : {
+            ...p,
+            region: library.value.products.find((x) => x.asin === p.asin)?.region || "",
+          },
     );
     if (current.report) {
       show(current.report);
@@ -505,7 +538,9 @@ onUnmounted(() => clearTimeout(timer));
             @click="
               navigate(
                 progress || (busy && !thinking)
-                  ? '任务中心'
+                  ? center?.busy
+                    ? '全平台搜索'
+                    : '任务中心'
                   : aiProgress?.includes('选品建议')
                     ? '选品与经营'
                     : aiProgress?.includes('评论情感')
@@ -517,7 +552,22 @@ onUnmounted(() => clearTimeout(timer));
             查看进度 <ArrowRight />
           </button>
         </div>
-        <Business v-if="screen === '选品与经营'" :zip="zip" @detail="detail" />
+        <SearchCenter
+          ref="center"
+          v-show="screen === '全平台搜索'"
+          :zip="zip"
+          :progress="progress"
+          @business="openBusiness"
+          @monitor="monitorItem"
+          @advanced="navigate('商品调研')"
+        />
+        <Business
+          :initial="launch"
+          @center="openCenter"
+          v-if="screen === '选品与经营'"
+          :zip="zip"
+          @detail="detail"
+        />
         <Reviews
           v-if="screen === '评论洞察'"
           :target="reviewTarget"
@@ -541,7 +591,8 @@ onUnmounted(() => clearTimeout(timer));
         />
         <div v-show="listPages.includes(screen)">
           <section v-show="screen === '商品调研'" class="hero">
-            <h1>商品调研</h1>
+            <h1>Amazon US 专项调研</h1>
+            <button @click="openCenter()">返回全平台搜索</button>
             <div class="modes">
               <button :aria-pressed="!batchMode" @click="batchMode = false">关键词 / 单品</button
               ><button :aria-pressed="batchMode" @click="batchMode = true">批量采集</button>
@@ -618,8 +669,8 @@ onUnmounted(() => clearTimeout(timer));
             <div v-if="report.keyword" class="row wrap sub">
               <span
                 >{{ report.demo ? "示例数据" : report.keyword }}
-                {{ report.search_keyword ? " / " + report.search_keyword : "" }} ·
-                {{ report.delivery?.postal_code || "默认地址" }} ·
+                {{ report.search_keyword ? " / " + report.search_keyword : "" }}
+                · {{ report.delivery?.postal_code || "默认地址" }} ·
                 {{ dateText(report.details_at || report.generated_at) }}</span
               >
               <button class="link" @click="go('调研历史')">调研历史 <ArrowRight /></button>
@@ -796,8 +847,8 @@ onUnmounted(() => clearTimeout(timer));
             <p v-if="!library.analyses.length">还没有保存的分析。</p>
             <details v-for="a in library.analyses" :key="a.id">
               <summary>
-                {{ a.question || library.batches.find((b) => b.id === a.batch)?.keyword || "商品概览" }} ·
-                {{ a.payload.count }} 件　<small>{{ dateText(a.created) }}</small>
+                {{ a.question || library.batches.find((b) => b.id === a.batch)?.keyword || "商品概览" }}
+                · {{ a.payload.count }} 件　<small>{{ dateText(a.created) }}</small>
               </summary>
               <p v-for="n in a.payload.notes" class="notice">{{ n }}</p>
               <p>{{ a.payload.summary }}</p>
@@ -837,7 +888,9 @@ onUnmounted(() => clearTimeout(timer));
                   v-model.number="limit"
                   @input="settingsSaved = false"
               /></label>
-              <button class="primary">{{ settingsSaved ? "已保存" : "保存设置" }}</button>
+              <button class="primary">
+                {{ settingsSaved ? "已保存" : "保存设置" }}
+              </button>
             </form>
           </section>
           <section class="card gap">

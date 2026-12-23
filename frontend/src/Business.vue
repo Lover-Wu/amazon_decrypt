@@ -2,29 +2,9 @@
 import Supply from "./Supply.vue";
 import { nextTick, computed, ref, onMounted, watch } from "vue";
 import { Sparkles, ArrowRight, Download, Upload } from "lucide-vue-next";
-import { reload, aliases, library, api, key, dateText, type Product } from "./model";
-import { searchText, priceNumber, productTitle } from "./shared.js";
-import { competition, offers, aggregate, calculate, fields, recent, score, words } from "./business.js";
-type Item = {
-  id: string;
-  asin: string;
-  market: string;
-  region: string;
-  title: string;
-  seller: string;
-  brand: string;
-  price: number | null;
-  rating: number | null;
-  reviews: number | null;
-  demand: number | null;
-  url?: string;
-  listed?: string;
-  location_note?: string;
-  keyword?: string;
-  store?: string;
-  original?: Product;
-  updated?: string;
-};
+import { api, dateText, type Product } from "./model";
+import { catalogItems, matchItems, type Item } from "./catalogItems";
+import { competition, offers, aggregate, calculate, fields, score, words } from "./business.js";
 type Quote = {
   tags?: string;
   product: string;
@@ -45,12 +25,29 @@ type Report = {
   created: string;
   items: (Item & { score?: number; profit?: number })[];
 };
-type Data = { external: Item[]; costs: Record<string, Costs>; quotes: Quote[]; reports: Report[] };
-const props = defineProps<{ zip: string }>();
-defineEmits<{ detail: [Product[]] }>();
+type Data = {
+  external: Item[];
+  costs: Record<string, Costs>;
+  quotes: Quote[];
+  reports: Report[];
+};
+const props = defineProps<{
+  zip: string;
+  initial?: { item: Item; tab: string };
+}>();
+const emit = defineEmits<{ detail: [Product[]]; center: [item?: Item] }>();
 const data = ref<Data>({ external: [], costs: {}, quotes: [], reports: [] });
 const tab = ref("智能选品"),
-  tabs = ["智能选品", "多站采集", "1688 找货", "利润测算", "店铺研究", "关键词研究", "供应链", "多平台导入"];
+  tabs = [
+    "智能选品",
+    "全平台搜索",
+    "1688 找货",
+    "利润测算",
+    "店铺研究",
+    "关键词研究",
+    "供应链",
+    "多平台导入",
+  ];
 const market = ref(""),
   region = ref(props.zip || "36003"),
   search = ref(""),
@@ -77,51 +74,28 @@ const money = (n?: number | null) => (n == null ? "—" : "$" + n.toFixed(2));
 const percent = (n?: number | null) => (n == null ? "—" : n.toFixed(1) + "%");
 const markets = computed(() => [...new Set(all.value.map((p) => p.market))]);
 const regions = computed(() => [...new Set(all.value.map((p) => p.region).filter(Boolean))]);
-const all = computed<Item[]>(() => [
-  ...library.value.products
-    .filter((p) => !p.demo)
-    .map((p) => {
-      const f = p.product_details?.["商品概览"] || {};
-      return {
-        id: key(p),
-        asin: p.asin,
-        region: p.region || "",
-        market: p.market || "Amazon US",
-        title: productTitle(p),
-        keyword: library.value.batches.find((b) => b.id === p.batch)?.keyword,
-        seller: String(f["卖家"] || ""),
-        brand: String(f["品牌店铺"] || ""),
-        rating: p.rating ?? null,
-        price: priceNumber(p),
-        reviews: p.rating_count ?? p.review_count ?? p.feedback_count ?? null,
-        demand: recent(f["近期购买"]),
-        original: p,
-      };
-    }),
-  ...data.value.external,
-]);
-const scope = computed(() => {
-  const term = searchText(search.value);
-  let translated = term;
-  for (const alias of Object.keys(aliases.value).sort((a, b) => b.length - a.length))
-    translated = translated.replaceAll(alias, " " + aliases.value[alias] + " ");
-  const alternatives = [term, searchText(translated)].filter(Boolean).map((q) => q.split(/\s+/));
-  return all.value.filter((p) => {
-    if ((market.value && market.value !== p.market) || (region.value && region.value !== p.region))
-      return false;
-    const text = searchText([p.asin, p.seller, p.title, p.brand, p.keyword].join(" "));
-    return !term || alternatives.some((parts) => parts.every((w) => text.includes(w)));
-  });
-});
+const all = computed(() => catalogItems(data.value.external));
+const scope = computed(() =>
+  matchItems(
+    all.value.filter(
+      (p) => (!market.value || market.value === p.market) && (!region.value || region.value === p.region),
+    ),
+    search.value,
+  ),
+);
 const rows = computed(() =>
   scope.value
     .map((p) => {
       const calc = calculate(p.price, data.value.costs[p.id]);
-      return { ...p, score: score(p), margin: calc?.margin ?? null, profit: calc?.profit ?? null };
+      return {
+        ...p,
+        score: score(p),
+        margin: calc?.margin ?? null,
+        profit: calc?.profit ?? null,
+      };
     })
     .filter(
       (p) =>
-        (!batch.value.length || batch.value.includes(p.asin)) &&
         (!seller.value || JSON.stringify([p.market, p.seller]) === seller.value) &&
         (!phrase.value || words(p.title, length.value).includes(phrase.value)) &&
         (minRating.value === "" || (p.rating ?? -1) >= Number(minRating.value)) &&
@@ -138,9 +112,7 @@ const rows = computed(() =>
             : (b.score ?? -1) - (a.score ?? -1),
     ),
 );
-const sampled = computed(() =>
-  scope.value.filter((p) => !batch.value.length || batch.value.includes(p.asin)),
-);
+const sampled = scope;
 const stores = computed(() =>
   aggregate(sampled.value, (p: Item) => (p.seller ? [JSON.stringify([p.market, p.seller])] : [])),
 );
@@ -148,55 +120,11 @@ const terms = computed(() => aggregate(sampled.value, (p: Item) => words(p.title
 const groups = computed(() => (tab.value === "店铺研究" ? stores.value : terms.value));
 const current = computed(() => scope.value.find((p) => p.id === target.value));
 const result = computed(() => calculate(sale.value, cost.value));
-const usePage = ref(false);
-const channel = ref("Amazon US"),
-  storeInput = ref(""),
-  keyword = ref(""),
-  postal = ref(props.zip || "36003"),
-  limit = ref(5);
-const batch = ref<string[]>([]),
-  quantity = ref(100);
+const quantity = ref(100);
 const matching = computed(() => offers(current.value, all.value, data.value.quotes, quantity.value));
 const pressure = computed(() => competition(sampled.value));
-const lastRun = ref("");
-async function collect() {
-  busy.value = "collect";
-  message.value = error.value = "";
-  try {
-    const res = await api("channels", {
-      market: channel.value,
-      query: keyword.value,
-      store: storeInput.value,
-      region: postal.value,
-      limit: limit.value,
-      page_region: channel.value === "Walmart" && usePage.value,
-    });
-    if (res.paused) {
-      message.value = "任务已暂停，可在任务中心续采";
-      return;
-    }
-    await Promise.all([reload(), refresh()]);
-    market.value = channel.value;
-    region.value = res.region;
-    search.value = "";
-    clear();
-    await nextTick();
-    batch.value = res.codes;
-    lastRun.value =
-      channel.value + " · " + (keyword.value || "店铺商品") + " · " + res.total + " 件 · " + res.note;
-    tab.value = "智能选品";
-  } catch (e) {
-    error.value = String(e);
-  } finally {
-    busy.value = "";
-  }
-}
 function shop(p: Item) {
-  channel.value = p.market;
-  storeInput.value = p.market === "Amazon US" ? p.original?.seller_id || "" : p.store || p.seller;
-  postal.value = p.region || postal.value;
-  keyword.value = "";
-  tab.value = "多站采集";
+  emit("center", p);
 }
 function exportReport(r: Report) {
   const lines = [
@@ -219,7 +147,9 @@ function exportReport(r: Report) {
     ...Object.entries(r.sections || {}).flat(),
   ];
   const href = URL.createObjectURL(
-    new Blob(["\ufeff" + lines.join("\r\n\r\n")], { type: "text/plain;charset=utf-8" }),
+    new Blob(["\ufeff" + lines.join("\r\n\r\n")], {
+      type: "text/plain;charset=utf-8",
+    }),
   );
   const a = document.createElement("a");
   a.href = href;
@@ -237,7 +167,6 @@ const page = ref(1);
 const count = computed(() => (tab.value === "智能选品" ? rows.value.length : groups.value.length));
 const start = computed(() => (page.value - 1) * 20);
 function clear() {
-  batch.value = [];
   seller.value = phrase.value = "";
   minRating.value = maxPrice.value = minMargin.value = "";
   order.value = "score";
@@ -248,9 +177,7 @@ function choose(p: Item, t: string) {
   tab.value = t;
 }
 function drill(name: string) {
-  const keep = batch.value;
   clear();
-  batch.value = keep;
   if (tab.value === "店铺研究") seller.value = name;
   else phrase.value = name;
   tab.value = "智能选品";
@@ -347,7 +274,7 @@ function analyze() {
   void act("analyze", {
     items,
     context: {
-      关键词: search.value || phrase.value || (batch.value.length ? keyword.value : ""),
+      关键词: search.value || phrase.value,
       平台: market.value || "多平台",
       地区: region.value || "全部",
       样本量: rows.value.length,
@@ -356,7 +283,11 @@ function analyze() {
       采购数量: quantity.value,
       候选到仓报价: items.map((p) => {
         const quote = offers(p, all.value, data.value.quotes, quantity.value).find((q) => q.direct);
-        return { 编号: p.asin, 单件美元: quote?.unit ?? null, 起订量: quote?.moq ?? null };
+        return {
+          编号: p.asin,
+          单件美元: quote?.unit ?? null,
+          起订量: quote?.moq ?? null,
+        };
       }),
     },
   });
@@ -372,6 +303,14 @@ function remove(q: Quote) {
 onMounted(async () => {
   try {
     await refresh();
+    if (props.initial) {
+      const { item, tab: dest } = props.initial;
+      market.value = item.market;
+      region.value = item.region;
+      await nextTick();
+      if (!scope.value.some((p) => p.id === item.id)) throw Error("该商品已不在商品库，请重新搜索");
+      choose(item, dest);
+    }
     loadCost();
     if (!scope.value.length) region.value = "";
   } catch (e) {
@@ -396,9 +335,16 @@ onMounted(async () => {
       </button>
     </div>
     <div class="group tabs">
-      <button v-for="t in tabs" :key="t" :class="{ active: tab === t }" @click="tab = t">{{ t }}</button>
+      <button
+        v-for="t in tabs"
+        :key="t"
+        :class="{ active: tab === t }"
+        @click="t === '全平台搜索' ? emit('center') : (tab = t)"
+      >
+        {{ t }}
+      </button>
     </div>
-    <div v-if="tab !== '多平台导入' && tab !== '多站采集'" class="group filters top">
+    <div v-if="tab !== '多平台导入'" class="group filters top">
       <select aria-label="平台" v-model="market">
         <option value="">全部平台</option>
         <option v-for="m in markets" :key="m">{{ m }}</option>
@@ -412,55 +358,7 @@ onMounted(async () => {
     </div>
     <p class="alert" v-if="error">{{ error }}</p>
     <p v-if="message" class="notice">{{ message }}</p>
-    <form v-if="tab === '多站采集'" class="card" @submit.prevent="collect">
-      <h2>采集商品或店铺</h2>
-      <p>关键词可用中文。填写卖家信息可限定店铺，留空则搜索全站。</p>
-      <fieldset :disabled="!!busy">
-        <div class="entry">
-          <label
-            >平台<select v-model="channel" @change="storeInput = ''">
-              <option>Amazon US</option>
-              <option>Walmart</option>
-              <option>eBay</option>
-            </select></label
-          >
-          <label>美国邮编<input required v-model.trim="postal" maxlength="5" pattern="[0-9]{5}" /></label>
-          <label>目标件数<input required type="number" min="1" max="30" v-model.number="limit" /></label>
-          <label
-            >商品关键词<input v-model.trim="keyword" placeholder="例如 蓝牙耳机" maxlength="120"
-          /></label>
-        </div>
-        <label
-          >卖家主页或编号（可选）<input
-            class="product"
-            v-model.trim="storeInput"
-            :placeholder="
-              channel === 'Amazon US'
-                ? 'Amazon 卖家 ID 或含 seller、me 的链接'
-                : channel === 'Walmart'
-                  ? '数字编号或 /seller/ 链接'
-                  : '卖家用户名或 /usr/ 链接'
-            "
-        /></label>
-        <p v-if="channel === 'Walmart'">
-          <label
-            ><input v-model="usePage" type="checkbox" /> 使用 Walmart
-            页面当前地区，按页面实际邮编单独保存</label
-          >
-        </p>
-        <button class="primary" :disabled="!keyword && !storeInput">
-          {{ busy === "collect" ? "正在采集…" : "开始采集" }}
-        </button>
-      </fieldset>
-      <p>
-        Amazon 读取详情。eBay 和 Walmart 读取公开列表，最多取当前结果页可识别商品。Walmart
-        仅按附近门店核对地区，自提门店不代表送货地址。
-      </p>
-    </form>
-    <template v-else-if="tab === '智能选品'">
-      <div class="notice row wrap" v-if="batch.length">
-        {{ lastRun }}<button @click="clear">显示本地区全部商品</button>
-      </div>
+    <template v-if="tab === '智能选品'">
       <details v-if="report" class="card" :open="message === '已生成选品研究报告'">
         <summary>AI 研究报告 · {{ dateText(report.created) }} · {{ report.items.length }} 件</summary>
         <select v-model.number="reportIndex">
@@ -472,7 +370,8 @@ onMounted(async () => {
           <b>{{ i.market }} · {{ i.asin }} · {{ i.region || "未设邮编" }}</b
           >　{{ money(i.price) }}　近月购买 {{ i.demand?.toLocaleString() ?? "—"
           }}{{ i.market === "Amazon US" && i.demand != null ? "+" : "" }}　评分 {{ i.rating ?? "—" }}　选品分
-          {{ i.score ?? "—" }}　单件利润 {{ money(i.profit) }}
+          {{ i.score ?? "—" }}　单件利润
+          {{ money(i.profit) }}
         </p>
         <details v-if="!report.separate_metrics">
           <summary>旧版模型记录可能存在报价或推断偏差，点击查看原文</summary>
@@ -587,12 +486,19 @@ onMounted(async () => {
                 <td>
                   <span class="tag">{{ p.score ?? "—" }}</span>
                 </td>
-                <td>{{ p.price == null && p.listed ? p.listed : money(p.price) }}</td>
+                <td>
+                  {{ p.price == null && p.listed ? p.listed : money(p.price) }}
+                </td>
                 <td>
                   {{ p.demand?.toLocaleString() ?? "—" }}{{ p.original && p.demand != null ? "+" : "" }}
                 </td>
-                <td>{{ p.rating ?? "—" }} / {{ p.reviews?.toLocaleString() ?? "—" }}</td>
-                <td :class="{ loss: (p.margin ?? 0) < 0 }">{{ percent(p.margin) }}</td>
+                <td>
+                  {{ p.rating ?? "—" }} /
+                  {{ p.reviews?.toLocaleString() ?? "—" }}
+                </td>
+                <td :class="{ loss: (p.margin ?? 0) < 0 }">
+                  {{ percent(p.margin) }}
+                </td>
                 <td>
                   <button class="link" @click="choose(p, '利润测算')">测算</button
                   ><button class="link" @click="choose(p, '供应链')">比价</button>
@@ -718,7 +624,9 @@ onMounted(async () => {
                 >采购总额 {{ money(q.budget) }} · 比最低多 {{ money(q.budget - matching[0].budget) }}</small
               >
             </div>
-            <button @click="adopt(q)">{{ q.direct ? "代入测算" : "按参考价试算" }}</button>
+            <button @click="adopt(q)">
+              {{ q.direct ? "代入测算" : "按参考价试算" }}
+            </button>
           </div>
           <p v-if="!matching.length">暂无可匹配的报价，请录入供应商和供货关键词。</p>
           <h2>到仓成本比价 · {{ quotes.length }} 家</h2>
@@ -787,7 +695,8 @@ onMounted(async () => {
           tab = '智能选品';
         "
       >
-        {{ m }} · {{ data.external.filter((p) => p.market === m).length }} 件 <ArrowRight />
+        {{ m }} · {{ data.external.filter((p) => p.market === m).length }} 件
+        <ArrowRight />
       </button>
     </section>
     <section v-else class="card">
