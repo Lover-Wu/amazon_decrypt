@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import Opportunity from "./Opportunity.vue";
+import { rank, sortRows } from "./selection.js";
 import Compare from "./Compare.vue";
 import Supply from "./Supply.vue";
-import { nextTick, computed, ref, onMounted, watch } from "vue";
+import { nextTick, computed, ref, onMounted, onUnmounted, watch } from "vue";
 import { Sparkles, ArrowRight, Download, Upload } from "lucide-vue-next";
-import { api, dateText, type Product } from "./model";
+import { api, reload, dateText, type Product } from "./model";
 import { catalogItems, matchItems, type Item } from "./catalogItems";
-import { competition, offers, aggregate, calculate, fields, score, words } from "./business.js";
+import { competition, offers, aggregate, calculate, fields, words } from "./business.js";
 type Quote = {
   tags?: string;
   product: string;
@@ -34,6 +36,7 @@ type Data = {
 };
 const props = defineProps<{
   zip: string;
+  discovery?: boolean;
   initial?: { item: Item; tab: string };
 }>();
 const emit = defineEmits<{ detail: [Product[]]; center: [item?: Item] }>();
@@ -51,7 +54,7 @@ const tab = ref("智能选品"),
     "多平台导入",
   ];
 const market = ref(""),
-  region = ref(props.zip || "36003"),
+  region = ref(props.discovery ? "" : props.zip || "36003"),
   search = ref(""),
   seller = ref(""),
   phrase = ref(""),
@@ -85,34 +88,59 @@ const scope = computed(() =>
     search.value,
   ),
 );
+const signal = ref<{ date: string; records: Record<string, any> }>({ date: "", records: {} });
+const opportunity = ref(props.discovery ? "全部商机" : ""),
+  minProfit = ref<number | string>("");
+function stored(key: string) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+const risk = ref<Record<string, string>>(stored("pinyan.selection.risks"));
+function mark(id: string, event: Event) {
+  risk.value[id] = (event.target as HTMLSelectElement).value;
+  try {
+    localStorage.setItem("pinyan.selection.risks", JSON.stringify(risk.value));
+  } catch {
+    error.value = "风险标记未保存，请检查浏览器存储空间";
+  }
+}
+const version = ref(0);
+const localInputs = computed(() => {
+  void version.value;
+  const plans: Record<string, any> = {};
+  for (const x of all.value) {
+    const plan = stored("pinyan.compare.plan." + x.id);
+    if (plan.input) plans[x.id] = plan.input;
+  }
+  return { plans, pairs: stored("pinyan.compare.pairs") };
+});
+const engine = computed(() =>
+  rank(scope.value, {
+    ...localInputs.value,
+    costs: data.value.costs,
+    quotes: data.value.quotes,
+    records: signal.value.records,
+    today: signal.value.date || undefined,
+    risk: risk.value,
+  }),
+);
 const rows = computed(() =>
-  scope.value
-    .map((p) => {
-      const calc = calculate(p.price, data.value.costs[p.id]);
-      return {
-        ...p,
-        score: score(p),
-        margin: calc?.margin ?? null,
-        profit: calc?.profit ?? null,
-      };
-    })
+  engine.value.rows
     .filter(
       (p) =>
+        (!opportunity.value ||
+          (opportunity.value === "全部商机" ? p.tags.length : p.tags.includes(opportunity.value))) &&
+        (minProfit.value === "" || (p.profit ?? -Infinity) >= Number(minProfit.value)) &&
         (!seller.value || JSON.stringify([p.market, p.seller]) === seller.value) &&
         (!phrase.value || words(p.title, length.value).includes(phrase.value)) &&
         (minRating.value === "" || (p.rating ?? -1) >= Number(minRating.value)) &&
         (maxPrice.value === "" || (p.price ?? Infinity) <= Number(maxPrice.value)) &&
         (minMargin.value === "" || (p.margin ?? -Infinity) >= Number(minMargin.value)),
     )
-    .sort((a, b) =>
-      order.value === "price"
-        ? (a.price ?? Infinity) - (b.price ?? Infinity)
-        : order.value === "margin"
-          ? (b.margin ?? -Infinity) - (a.margin ?? -Infinity)
-          : order.value === "demand"
-            ? (b.demand ?? -1) - (a.demand ?? -1)
-            : (b.score ?? -1) - (a.score ?? -1),
-    ),
+    .sort((a, b) => sortRows(a, b, order.value)),
 );
 const sampled = scope;
 const stores = computed(() =>
@@ -172,6 +200,7 @@ function clear() {
   seller.value = phrase.value = "";
   minRating.value = maxPrice.value = minMargin.value = "";
   order.value = "score";
+  opportunity.value = minProfit.value = "";
   selected.value = [];
 }
 function choose(p: Item, t: string) {
@@ -209,13 +238,44 @@ watch(
 watch([tab, scope, length, rows], () => {
   page.value = 1;
 });
-watch([region, market, search], clear);
+watch([region, market, search], () => {
+  const keep = opportunity.value;
+  clear();
+  opportunity.value = keep;
+});
 watch(tab, () => {
+  if (tab.value === "智能选品") version.value++;
   message.value = error.value = "";
 });
 watch(rows, () => {
-  selected.value = selected.value.filter((id) => rows.value.some((p) => p.id === id));
+  selected.value = selected.value.filter((id) => rows.value.some((p) => !p.blocked && p.id === id));
 });
+const scanError = ref("");
+let timer = 0;
+async function scan() {
+  try {
+    const result = await api("business/selection");
+    if (!result.records) throw Error("需要新版服务");
+    signal.value = result;
+    scanError.value = "";
+  } catch {
+    scanError.value = "历史与评论数据暂不可用，请确认已重启 V2.9 服务。";
+    signal.value = { date: "", records: {} };
+  }
+  version.value++;
+}
+async function rescan() {
+  if (busy.value) return;
+  busy.value = "scan";
+  try {
+    await Promise.all([reload(), refresh(), scan()]);
+  } catch (e) {
+    error.value = String(e);
+  } finally {
+    busy.value = "";
+  }
+}
+onUnmounted(() => window.clearInterval(timer));
 async function refresh() {
   data.value = await api("business");
 }
@@ -233,6 +293,7 @@ async function act(action: string, payload: object = {}) {
     if (action === "analyze") reportIndex.value = 0;
     if (action === "quote") resetQuote();
     if (action === "import") {
+      await scan();
       preview.value = undefined;
       csv.value = "";
       market.value = "";
@@ -265,14 +326,21 @@ async function upload(e: Event) {
   }
 }
 function analyze() {
-  const items = rows.value
-    .filter((p) => selected.value.includes(p.id))
-    .map(({ original, ...p }) => ({
-      ...p,
-      title: p.title.slice(0, 200),
-      profit: p.profit == null ? null : +p.profit.toFixed(2),
-      margin: p.margin == null ? null : +p.margin.toFixed(2),
-    }));
+  const candidates = rows.value.filter((p) => !p.blocked && selected.value.includes(p.id));
+  const items = candidates.map((p) => ({
+    id: p.id,
+    market: p.market,
+    asin: p.asin,
+    region: p.region,
+    price: p.price,
+    rating: p.rating,
+    reviews: p.reviews,
+    demand: p.demand,
+    score: p.score,
+    title: p.title.slice(0, 200),
+    profit: p.profit == null ? null : +p.profit.toFixed(2),
+    margin: p.margin == null ? null : +p.margin.toFixed(2),
+  }));
   void act("analyze", {
     items,
     context: {
@@ -280,10 +348,11 @@ function analyze() {
       平台: market.value || "多平台",
       地区: region.value || "全部",
       样本量: rows.value.length,
-      竞争参考: competition(rows.value).label,
-      评价数中位数: competition(rows.value).median,
+      竞争参考: engine.value.groups.length === 1 ? engine.value.groups[0].pressure.label : "按平台及邮编分组",
+      商机类型: opportunity.value || "全部",
+      评价数中位数: engine.value.groups.length === 1 ? engine.value.groups[0].pressure.median : null,
       采购数量: quantity.value,
-      候选到仓报价: items.map((p) => {
+      候选到仓报价: candidates.map((p) => {
         const quote = offers(p, all.value, data.value.quotes, quantity.value).find((q) => q.direct);
         return {
           编号: p.asin,
@@ -303,6 +372,15 @@ function remove(q: Quote) {
   if (confirm("移除 " + q.name + " 的报价？")) void act("remove", q);
 }
 onMounted(async () => {
+  void scan();
+  timer = window.setInterval(() => {
+    if (
+      tab.value === "智能选品" &&
+      signal.value.date &&
+      signal.value.date !== new Date().toISOString().slice(0, 10)
+    )
+      void rescan();
+  }, 60000);
   try {
     await refresh();
     if (props.initial) {
@@ -324,13 +402,13 @@ onMounted(async () => {
   <section class="biz">
     <div class="headline">
       <div>
-        <h1>选品与经营</h1>
+        <h1>{{ discovery && tab === "智能选品" ? "商机发现" : "选品与经营" }}</h1>
         <p>从商品样本到采购决策 · 统一按美元测算</p>
       </div>
       <button
         v-if="tab === '智能选品'"
         class="primary"
-        :disabled="!selected.length || !!busy"
+        :disabled="!selected.length || !!busy || rows.some((p) => p.blocked && selected.includes(p.id))"
         @click="analyze"
       >
         <Sparkles />{{ busy === "analyze" ? "分析中…" : "AI 研究报告 · " + selected.length + "/5" }}
@@ -361,6 +439,21 @@ onMounted(async () => {
     <p class="alert" v-if="error">{{ error }}</p>
     <p v-if="message" class="notice">{{ message }}</p>
     <template v-if="tab === '智能选品'">
+      <p v-if="scanError" class="alert">{{ scanError }}</p>
+      <Opportunity
+        :rows="engine.rows"
+        :groups="engine.groups"
+        :keyword="search"
+        :day="signal.date || '历史待载入'"
+        :selected="opportunity"
+        @filter="
+          (value) => {
+            clear();
+            opportunity = value;
+          }
+        "
+        @refresh="rescan"
+      />
       <details v-if="report" class="card" :open="message === '已生成选品研究报告'">
         <summary>AI 研究报告 · {{ dateText(report.created) }} · {{ report.items.length }} 件</summary>
         <select v-model.number="reportIndex">
@@ -415,8 +508,14 @@ onMounted(async () => {
               placeholder="不限"
           /></label>
           <label>最低利润率 %<input type="number" v-model.number="minMargin" placeholder="不限" /></label>
+          <label
+            >最低利润 $<input type="number" step=".01" v-model.number="minProfit" placeholder="不限"
+          /></label>
           <select v-model="order" aria-label="排序">
-            <option value="score">选品分优先</option>
+            <option value="score">综合分优先</option>
+            <option value="profit">单件利润优先</option>
+            <option value="growth">购买增长优先</option>
+            <option value="coverage">数据覆盖率优先</option>
             <option value="demand">购买量优先</option>
             <option value="margin">利润率优先</option>
             <option value="price">价格从低到高</option>
@@ -428,8 +527,11 @@ onMounted(async () => {
         <details>
           <summary>评分依据与数据范围</summary>
           <p>
-            近月购买量 50 分，评分 30 分，评价数较少最多加 20 分。购买量和评价数按对数计算，上限分别为 1 万及
-            10 万。缺少关键字段时不打分。分数只用于初筛，低评价数不一定代表竞争小。
+            需求 20（购买量对数，1 万封顶）、利润 25（利润率 40% 封顶）、竞争 15（竞争分越低越高）、趋势
+            10（持平得一半，±50% 封顶或归零）。 供应 10（已录入直接报价供应商，3 家封顶）、差异化 10（至少 3
+            条低星评论中首位重复主题占比）、物流 5（V2.8 实重与体积重取大，体积系数 5000，0.5 至 3 kg
+            递减）、风险 5（手动核对）。
+            缺失项不计分也不折算满分。覆盖率为已知项权重之和。高风险排末且不进入商机，风险标记仅保存在本浏览器。首次入库不代表新品上架，差评话题不代表问题可解决。
           </p>
           <p>
             每个平台、编号、邮编组合计一条。Amazon
@@ -447,7 +549,7 @@ onMounted(async () => {
                 <th>售价</th>
                 <th>近月购买</th>
                 <th>评分 / 评价数</th>
-                <th>利润率</th>
+                <th>单件利润 / 利润率</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -459,7 +561,7 @@ onMounted(async () => {
                     :aria-label="p.asin"
                     v-model="selected"
                     :value="p.id"
-                    :disabled="selected.length >= 5 && !selected.includes(p.id)"
+                    :disabled="p.blocked || (selected.length >= 5 && !selected.includes(p.id))"
                   />
                 </td>
                 <td>
@@ -476,6 +578,7 @@ onMounted(async () => {
                     >{{ p.market }} · {{ p.asin }} · {{ p.region || "未设邮编" }} ·
                     {{ p.seller || "卖家未知" }}</small
                   >
+                  <small v-if="p.tags.length" class="signals">{{ p.tags.join(" · ") }}</small>
                   <small v-if="p.location_note">{{ p.location_note }}</small>
                   <button
                     class="link"
@@ -486,7 +589,31 @@ onMounted(async () => {
                   </button>
                 </td>
                 <td>
-                  <span class="tag">{{ p.score ?? "—" }}</span>
+                  <span class="tag">{{ p.blocked ? "风险拦截" : (p.score ?? "—") }}</span>
+                  <small>覆盖 {{ p.coverage }}%</small>
+                  <details class="reason">
+                    <summary>评分明细</summary>
+                    <div v-for="part in p.parts" :key="part.name">
+                      {{ part.name }} {{ part.points ?? "待补" }} / {{ part.max }}
+                    </div>
+                    <small
+                      >竞争分 {{ p.pressure ?? "—" }} · 购买变化 {{ percent(p.growth) }} · 报价商
+                      {{ p.vendorCount }} 家</small
+                    >
+                    <small v-if="p.topic"
+                      >低星主题 {{ p.topic[0] }} · {{ p.topic[1] }} / {{ p.negative }}</small
+                    >
+                    <small
+                      >采购 {{ money(p.purchase) }} · 参考计费重 {{ p.light?.toFixed(2) ?? "—" }} kg</small
+                    >
+                    <label
+                      >品牌及合规风险<select :value="p.review" @change="mark(p.id, $event)">
+                        <option>未核对</option>
+                        <option>已核对</option>
+                        <option>高风险</option>
+                      </select></label
+                    >
+                  </details>
                 </td>
                 <td>
                   {{ p.price == null && p.listed ? p.listed : money(p.price) }}
@@ -499,11 +626,12 @@ onMounted(async () => {
                   {{ p.reviews?.toLocaleString() ?? "—" }}
                 </td>
                 <td :class="{ loss: (p.margin ?? 0) < 0 }">
-                  {{ percent(p.margin) }}
+                  <b>{{ money(p.profit) }}</b>
+                  <small>{{ p.margin == null ? "待测算" : percent(p.margin) }}</small>
                 </td>
                 <td>
                   <button class="link" @click="choose(p, '利润测算')">测算</button
-                  ><button class="link" @click="choose(p, '供应链')">比价</button>
+                  ><button class="link" @click="choose(p, '供应链')">报价</button>
                   <button class="link" @click="choose(p, '同款比价')">比价</button>
                   <button class="link" @click="choose(p, '1688 找货')">找货</button>
                 </td>
@@ -511,7 +639,13 @@ onMounted(async () => {
             </tbody>
           </table>
         </div>
-        <p v-if="!rows.length">没有符合条件的商品，请调整邮编或筛选条件。</p>
+        <p v-if="!rows.length">
+          {{
+            opportunity
+              ? "暂无符合此规则的商机。可查看全部商品，补充采购成本或积累历史数据。"
+              : "没有符合条件的商品，请调整邮编或筛选条件。"
+          }}
+        </p>
       </div></template
     >
     <template v-else-if="['同款比价', '利润测算', '供应链', '1688 找货'].includes(tab)">
@@ -773,6 +907,16 @@ onMounted(async () => {
   </section>
 </template>
 <style scoped>
+.reason[open] {
+  min-width: 185px;
+  white-space: normal;
+  line-height: 1.9;
+}
+.signals {
+  color: var(--ink);
+  white-space: normal;
+  font-weight: 600;
+}
 fieldset {
   border: 0;
   padding: 0;

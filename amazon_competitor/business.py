@@ -72,6 +72,9 @@ class Business:
             CREATE TABLE IF NOT EXISTS sourcing_reports(id INTEGER PRIMARY KEY, created TEXT, payload TEXT);
             """)
 
+            from .selection import initialize
+            initialize(db)
+
     def view(self):
         with self.library.db() as db:
             return dict(external=[dict(json.loads(r[0]), updated=r[1]) for r in db.execute(

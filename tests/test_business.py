@@ -33,6 +33,16 @@ class BusinessTests(unittest.TestCase):
         self.assertEqual(len(self.view()["external"]),2)
         self.assertFalse(self.client.get("/api/library").json()["products"])
 
+    def test_selection_endpoint_tracks_import_not_preview(self):
+        self.send("preview", csv=self.sheet)
+        path = self.path + "/selection"
+        self.assertEqual(self.client.get(path).json()["records"], {})
+        self.send("import", csv=self.sheet)
+        self.send("import", csv=self.sheet.replace(",100,", ",120,"))
+        item = self.view()["external"][0]
+        view = self.client.get(path).json()
+        self.assertEqual(view["records"][item["id"]]["days"], [[item["updated"][:10],120,30]])
+
     def test_cost_and_quote(self):
         item="Amazon US/36003/B0B423MVSC"
         cost=dict(product=item,purchase=30,freight=5,fulfillment=8,other=2,fee=15,ads=10,returns=5,target=20)

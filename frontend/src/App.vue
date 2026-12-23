@@ -12,6 +12,7 @@ import {
   ListChecks,
   Star,
   Sparkles,
+  Lightbulb,
   Settings,
   PanelLeft,
   Upload,
@@ -96,6 +97,7 @@ const menu = [
   {
     group: "研究工具",
     items: [
+      ["商机发现", Lightbulb],
       ["选品与经营", Compass],
       ["竞品监控", Radar],
       ["评论洞察", MessagesSquare],
@@ -163,7 +165,7 @@ function navigate(dest: string, restore = false) {
     filter.value = { ...defaults };
     selected.value = [];
   }
-  if (dest === "选品与经营") launch.value = undefined;
+  if (dest === "选品与经营" || dest === "商机发现") launch.value = undefined;
   screen.value = dest;
   if (dest === "任务中心") void reload().catch((e) => (error.value = String(e)));
   error.value = "";
@@ -564,7 +566,9 @@ onUnmounted(() => clearTimeout(timer));
         <Business
           :initial="launch"
           @center="openCenter"
-          v-if="screen === '选品与经营'"
+          v-if="screen === '选品与经营' || screen === '商机发现'"
+          :key="screen"
+          :discovery="screen === '商机发现'"
           :zip="zip"
           @detail="detail"
         />

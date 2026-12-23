@@ -378,6 +378,12 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     def business_view():
         return business.view()
 
+    @app.get("/api/business/selection")
+    def selection_view():
+        from .selection import observations
+        with library.db() as db:
+            return observations(db)
+
     @app.get("/api/business/template")
     def business_template():
         return Response(("\ufeff" + ",".join(HEADERS) + "\r\n").encode(), media_type="text/csv",
