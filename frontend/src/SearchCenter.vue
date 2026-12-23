@@ -2,8 +2,9 @@
 import { computed, ref, watch } from "vue";
 import { api, reload, dateText, type Product } from "./model";
 import { catalogItems, matchItems, type Item } from "./catalogItems";
+import { context, screen, preferences } from "./screening.js";
 import { combineResults, runQueue } from "./searchQueue.js";
-const props = defineProps<{ zip: string; progress: string }>();
+const props = defineProps<{ zip: string; progress: string; visible: boolean }>();
 defineEmits<{ advanced: []; monitor: [Product]; business: [Item, string] }>();
 const sites = ["Amazon US", "Walmart", "eBay", "1688"];
 const modes = ["实时联网", "本地商品库", "本地 + 联网"];
@@ -53,6 +54,19 @@ const jobs = ref<Job[]>([]),
 const local = ref<Item[]>([]),
   fresh = ref<Item[]>([]);
 const results = computed<{ item: Item; live: boolean }[]>(() => combineResults(local.value, fresh.value));
+const brief = ref<any>(context(preferences()));
+const visibleRows = computed(() =>
+  results.value.slice((page.value - 1) * 20, page.value * 20).map((row) => {
+    const audit = screen(row.item, brief.value);
+    return { ...row, audit, labels: audit.flags.map((f) => f.name).join("、") };
+  }),
+);
+watch(
+  () => props.visible,
+  (v) => {
+    if (v) brief.value = context(preferences(), brief.value.plans);
+  },
+);
 const summary = ref("");
 function shop(p: Item) {
   if (busy.value) return;
@@ -69,6 +83,7 @@ function link(p: Item) {
 }
 async function readItems() {
   const [, data] = await Promise.all([reload(), api("business")]);
+  brief.value = context(preferences(), data.costs);
   return catalogItems(data.external);
 }
 function options() {
@@ -244,11 +259,7 @@ async function run(retry?: Job) {
     >
       <h2>零售商品 · {{ results.length }} 件</h2>
       <p v-if="!results.length && !busy">没有匹配的零售商品。</p>
-      <article
-        class="card"
-        v-for="{ item: p, live } in results.slice((page - 1) * 20, page * 20)"
-        :key="p.id"
-      >
+      <article class="card" v-for="{ item: p, live, audit, labels } in visibleRows" :key="p.id">
         <div class="group">
           <strong :class="['siteMark', 'site' + sites.indexOf(p.market)]">
             <svg v-if="p.market === sites[0]" viewBox="0 0 20 20" aria-hidden="true">
@@ -282,6 +293,9 @@ async function run(retry?: Job) {
             · {{ dateText(p.original?.observed || p.updated) }}</span
           >
           <small>{{ p.region || "地区未记录" }} · {{ p.asin }}</small>
+          <small v-if="audit.blocked || labels" :class="{ bad: audit.blocked || audit.pending }"
+            >{{ audit.status }} · {{ labels || "人工标记" }}</small
+          >
         </div>
         <div class="row wrap">
           <b>{{ p.title }}</b><strong>{{
@@ -291,7 +305,8 @@ async function run(retry?: Job) {
         <div class="group">
           <a v-if="link(p)" :href="link(p)" target="_blank" rel="noreferrer">商品原页 ↗</a>
           <button @click="$emit('business', p, '1688 找货')">1688 找货</button>
-          <button @click="$emit('business', p, '同款比价')">同款比价</button>
+          <button @click="$emit('business', p, '同款比价')">同款比价</button
+          ><button @click="$emit('business', p, '趋势与风险')">趋势与风险</button>
           <button @click="$emit('business', p, '利润测算')">利润测算</button>
           <button v-if="p.original && p.market === sites[0]" @click="$emit('monitor', p.original)">
             加入竞品监控</button
@@ -376,7 +391,7 @@ article span {
   font-size: 13px;
   color: var(--sub);
 }
-.jobs .bad {
+.bad {
   color: #a83323;
 }
 progress {

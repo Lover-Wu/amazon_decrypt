@@ -384,6 +384,14 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
         with library.db() as db:
             return observations(db)
 
+    @app.get("/api/business/trends")
+    def product_trends(product: str):
+        from .selection import observations
+        if not product or len(product) > 300:
+            return JSONResponse({"error":"商品编号无效"},status_code=400)
+        with library.db() as db:
+            return observations(db,product)
+
     @app.get("/api/business/template")
     def business_template():
         return Response(("\ufeff" + ",".join(HEADERS) + "\r\n").encode(), media_type="text/csv",

@@ -30,6 +30,10 @@ def signals(product):
              if isinstance(r, dict) and isinstance(r.get("category"), str) and r["category"] and type(r.get("rank")) is int and r["rank"] > 0}
     if ranks:
         data["ranks"] = ranks
+    demand = re.search(r"(\d{1,10}(?:\.\d+)?) *([km]?)\+?\s+bought in (?:the )?past month",
+                       str(facts.get("近期购买","")).lower().replace(",",""))
+    if demand:
+        data["demand"] = int(float(demand[1]) * {"":1,"k":1000,"m":1000000}[demand[2]])
     stock = str(facts.get("库存状态", "")).lower()
     low = re.search(r"only (\d+) left", stock)
     if low:
@@ -48,6 +52,12 @@ def changes(old, new, pct, delta):
         drop = (old["price"] - new["price"]) * 100 / old["price"]
         if drop + 1e-8 >= pct:
             yield "降价", f"${old['price']:.2f} → ${new['price']:.2f}（降 {drop:.1f}%）"
+    if old.get("price") and new.get("price",0) >= old["price"] * 1.1 - 1e-8:
+        yield "涨价", f"${old['price']:.2f} → ${new['price']:.2f}（涨幅至少 10%）"
+    if old.get("demand") and "demand" in new:
+        delta_pct = (new["demand"] - old["demand"]) * 100 / old["demand"]
+        if abs(delta_pct) >= 25:
+            yield "需求异动", f"近月购买提示 {old['demand']} → {new['demand']}（{delta_pct:+.1f}%）"
     for category, rank in new.get("ranks", {}).items():
         prev = old.get("ranks", {}).get(category)
         if prev and abs(rank-prev) >= delta:

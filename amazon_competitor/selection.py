@@ -31,11 +31,11 @@ TOPICS = {
 }
 
 
-def observations(db):
+def observations(db, product=None):
     records = {}
 
     def entry(key):
-        return records.setdefault(key, dict(first=None, days=deque(maxlen=31), negative=0, topics=Counter()))
+        return records.setdefault(key, dict(first=None, days=deque(maxlen=1461 if product else 31), negative=0, topics=Counter()))
 
     def add(key, day, price, demand):
         if not day:
@@ -45,8 +45,16 @@ def observations(db):
             record["first"] = day
         record["days"].append([day, price, demand])
 
-    for row in db.execute("SELECT product,day,price,demand FROM selection_days ORDER BY day"):
+    clause = " WHERE product=?" if product else ""
+    params = (product,) if product else ()
+    for row in db.execute("SELECT product,day,price,demand FROM selection_days" + clause + " ORDER BY day", params):
         add(*row)
+    where = ""
+    if product:
+        if product.count("/") != 2:
+            return {"days": list(entry(product)["days"])}
+        where = " WHERE s.market=? AND s.region=? AND s.asin=?"
+        params = product.split("/")
     rows = db.execute("""
         WITH daily AS (
           SELECT s.market||'/'||s.region||'/'||s.asin AS product,
@@ -57,14 +65,17 @@ def observations(db):
               PARTITION BY s.market,s.region,s.asin,date(coalesce(json_extract(s.payload,'$.observed'),b.collected))
               ORDER BY julianday(coalesce(json_extract(s.payload,'$.observed'),b.collected)) DESC,b.rowid DESC
             ) AS pos
-          FROM snapshots s JOIN batches b ON b.id=s.batch)
-        SELECT product,day,price,demand FROM daily WHERE pos=1 ORDER BY day""")
+          FROM snapshots s JOIN batches b ON b.id=s.batch""" + where + """)
+        SELECT product,day,price,demand FROM daily WHERE pos=1 ORDER BY day""", params)
     for key, day, price, demand in rows:
         value = re.fullmatch(r"(?:US)?\$([\d,]+(?:\.\d+)?)", str(price or "").strip())
         count = re.search(r"(\d+(?:\.\d+)?)([km]?)\+?\s+bought in (?:the )?past month",
                           str(demand or "").replace(",", "").lower())
         add(key, day, float(value[1].replace(",", "")) if value and value[1][0].isdigit() else None,
             int(float(count[1]) * {"": 1, "k": 1000, "m": 1000000}[count[2]]) if count else None)
+
+    if product:
+        return {"days": list(entry(product)["days"])}
 
     for asin, region, title, body in db.execute("""
         SELECT asin,region,json_extract(payload,'$.title'),json_extract(payload,'$.body')

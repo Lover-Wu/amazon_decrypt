@@ -1,3 +1,4 @@
+import { screen } from "./screening.js";
 import { rank } from "./selection.js";
 import { estimate, facts } from "./comparison.js";
 import { matchEvidence, csv } from "./matching.js";
@@ -110,7 +111,14 @@ export function shortlist(job, items, inputs) {
                     ? "超出研究名额"
                     : "";
     if (why) {
-      job.filtered.push({ market: p.market, asin: p.asin, reason: why });
+      job.filtered.push({
+        market: p.market,
+        asin: p.asin,
+        reason:
+          p.blocked && p.audit?.flags.length
+            ? why + " · " + p.audit.flags.map((f) => f.name).join("、")
+            : why,
+      });
       continue;
     }
     const { market, asin, region, id, title, price, score, coverage, demand, pressure, url } = p;
@@ -126,6 +134,14 @@ export function shortlist(job, items, inputs) {
       demand,
       pressure,
       pack,
+      audit: p.audit
+        ? {
+            pending: p.audit.pending,
+            names: p.audit.flags.map((f) => f.name),
+            evidence: p.audit.flags.map((f) => JSON.stringify([f.name, f.evidence])),
+            watch: inputs.screening.watch,
+          }
+        : null,
       brand,
       url: url || "https://www.amazon.com/dp/" + encodeURIComponent(asin),
     });
@@ -152,6 +168,13 @@ export function assess(p, o, record, c) {
     ? Math.ceil((calc.cost.purchase + calc.cost.freight + calc.duty) * c.fx * c.qty * 100 - 1e-7) / 100
     : null;
   const issues = [];
+  if (p.audit) {
+    const extra = screen(p, { watch: p.audit.watch }, d).flags.filter(
+      (f) => !p.audit.evidence?.includes(JSON.stringify([f.name, f.evidence])),
+    );
+    const pending = [...(p.audit.pending ? p.audit.names : []), ...extra.map((f) => f.name)];
+    if (pending.length) issues.push("合规待核：" + pending.join("、"));
+  }
   if (!o.vendor && !d?.vendor) issues.push("供应商名称待核");
   if (!d) issues.push("缺详情");
   if (!tier || o.moq > c.qty) issues.push("未达采购档位");

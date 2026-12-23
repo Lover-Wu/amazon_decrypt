@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { context, preferences } from "./screening.js";
 import { computed, ref, watch } from "vue";
 import { api, reload, dateText } from "./model";
 import { catalogItems } from "./catalogItems";
@@ -158,6 +159,7 @@ async function inventory() {
     items,
     inputs: {
       costs: b.costs,
+      screening: context(preferences(), b.costs),
       quotes: b.quotes,
       records: s.records,
       today: s.date,
@@ -490,7 +492,8 @@ defineExpose({ busy });
               {{ r.excluded ? "恢复候选资格" : "人工排除" }}
             </button>
             <button class="link" @click="$emit('business', r.p, '1688 找货')">人工复核</button>
-            <button class="link" @click="$emit('business', r.p, '同款比价')">精细测算</button>
+            <button class="link" @click="$emit('business', r.p, '同款比价')">精细测算</button
+            ><button @click="$emit('business', r.p, '趋势与风险')">趋势与风险</button>
           </div>
           <a :href="r.p.url" target="_blank" rel="noreferrer">{{ r.p.title }} ↗</a>
           <template v-if="r.offer">

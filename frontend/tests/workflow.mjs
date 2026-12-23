@@ -187,3 +187,12 @@ test("manual exclusions release budget and confirmed duplicates stay alternative
   j.results[0].excluded = true;
   assert.equal(allocate(j).total, 400);
 });
+
+test("unreviewed risk evidence keeps a profitable batch out of procurement", async () => {
+  const j = createJob(config),
+    s = mock();
+  s.inventory = async () => ({ items: [product], inputs: { screening: {} } });
+  await run(j, s);
+  assert.equal(allocate(j).total, 0);
+  assert.match(j.results[0].issues.join(), /合规待核.*品牌授权/);
+});

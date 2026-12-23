@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { context, preferences } from "./screening.js";
 import Opportunity from "./Opportunity.vue";
 import { rank, sortRows } from "./selection.js";
 import Compare from "./Compare.vue";
@@ -39,7 +40,7 @@ const props = defineProps<{
   discovery?: boolean;
   initial?: { item: Item; tab: string };
 }>();
-const emit = defineEmits<{ detail: [Product[]]; center: [item?: Item] }>();
+const emit = defineEmits<{ detail: [Product[]]; center: [item?: Item]; business: [Item, string] }>();
 const data = ref<Data>({ external: [], costs: {}, quotes: [], reports: [] });
 const tab = ref("智能选品"),
   tabs = [
@@ -125,6 +126,7 @@ const engine = computed(() =>
     records: signal.value.records,
     today: signal.value.date || undefined,
     risk: risk.value,
+    screening: context({ ...preferences(), manual: risk.value }, data.value.costs),
   }),
 );
 const rows = computed(() =>
@@ -591,6 +593,9 @@ onMounted(async () => {
                 <td>
                   <span class="tag">{{ p.blocked ? "风险拦截" : (p.score ?? "—") }}</span>
                   <small>覆盖 {{ p.coverage }}%</small>
+                  <button class="link" @click="emit('business', p, '趋势与风险')">
+                    {{ p.audit?.flags.length ? p.audit.status + " · " + p.audit.flags.length : "趋势与风险" }}
+                  </button>
                   <details class="reason">
                     <summary>评分明细</summary>
                     <div v-for="part in p.parts" :key="part.name">
@@ -609,7 +614,7 @@ onMounted(async () => {
                     <label
                       >品牌及合规风险<select :value="p.review" @change="mark(p.id, $event)">
                         <option>未核对</option>
-                        <option>已核对</option>
+                        <option :disabled="p.audit?.pending">已核对</option>
                         <option>高风险</option>
                       </select></label
                     >

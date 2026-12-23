@@ -42,6 +42,9 @@ class BusinessTests(unittest.TestCase):
         item = self.view()["external"][0]
         view = self.client.get(path).json()
         self.assertEqual(view["records"][item["id"]]["days"], [[item["updated"][:10],120,30]])
+        detail=self.client.get(self.path+"/trends", params={"product":item["id"]})
+        self.assertEqual(detail.json()["days"],view["records"][item["id"]]["days"])
+        self.assertEqual(self.client.get(self.path+"/trends", params={"product":""}).status_code,400)
 
     def test_cost_and_quote(self):
         item="Amazon US/36003/B0B423MVSC"

@@ -47,6 +47,11 @@ function openCenter(item?: Item) {
   if (item) center.value?.shop(item);
 }
 function openBusiness(item: Item, tab: string) {
+  if (tab === "趋势与风险") {
+    navigate(tab);
+    trendItem.value = item.id;
+    return;
+  }
   navigate("选品与经营");
   launch.value = { item, tab };
 }
@@ -55,6 +60,8 @@ async function monitorItem(p: Product) {
   await nextTick();
   monitorPage.value?.addSelection([p]);
 }
+import Trends from "./Trends.vue";
+const trendItem = ref("");
 import Workflow from "./Workflow.vue";
 const workflow = ref<InstanceType<typeof Workflow>>();
 import Business from "./Business.vue";
@@ -100,6 +107,7 @@ const menu = [
     group: "研究工具",
     items: [
       ["AI 自动选品", Sparkles],
+      ["趋势与风险", ChartPie],
       ["商机发现", Lightbulb],
       ["选品与经营", Compass],
       ["竞品监控", Radar],
@@ -169,6 +177,7 @@ function navigate(dest: string, restore = false) {
     selected.value = [];
   }
   if (dest === "选品与经营" || dest === "商机发现") launch.value = undefined;
+  if (dest === "趋势与风险") trendItem.value = "";
   screen.value = dest;
   if (dest === "任务中心") void reload().catch((e) => (error.value = String(e)));
   error.value = "";
@@ -560,6 +569,12 @@ onUnmounted(() => clearTimeout(timer));
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Trends
+          v-if="screen === '趋势与风险'"
+          :initial="trendItem"
+          @monitor="monitorItem"
+          @business="openBusiness"
+        />
         <Workflow
           ref="workflow"
           v-show="screen === 'AI 自动选品'"
@@ -569,6 +584,7 @@ onUnmounted(() => clearTimeout(timer));
         />
         <SearchCenter
           ref="center"
+          :visible="screen === '全平台搜索'"
           v-show="screen === '全平台搜索'"
           :zip="zip"
           :progress="progress"
@@ -581,6 +597,7 @@ onUnmounted(() => clearTimeout(timer));
           @center="openCenter"
           v-if="screen === '选品与经营' || screen === '商机发现'"
           :key="screen"
+          @business="openBusiness"
           :discovery="screen === '商机发现'"
           :zip="zip"
           @detail="detail"

@@ -1,3 +1,4 @@
+import { screen } from "./screening.js";
 import { calculate, competition } from "./business.js";
 export const weights = {
   市场需求: 20,
@@ -96,6 +97,7 @@ export function rank(
     records = {},
     plans = {},
     risk = {},
+    screening = undefined,
     pairs = {},
     today = new Date().toISOString().slice(0, 10),
   } = {},
@@ -140,8 +142,9 @@ export function rank(
       weight = plan?.kg,
       volume = plan?.length * plan?.width * plan?.height;
     const light = weight > 0 && volume > 0 ? Math.max(weight, volume / 5000) : null;
-    const review = risk[p.id] || "未核对",
-      blocked = review === "高风险";
+    const audit = screening ? screen(p, screening) : null;
+    const review = risk[p.id] === "高风险" ? "高风险" : audit?.pending ? "未核对" : risk[p.id] || "未核对",
+      blocked = review === "高风险" || !!audit?.blocked;
     const ratios = {
       市场需求: valid(p.demand) ? clamp(Math.log10(1 + p.demand) / 4) : null,
       利润空间: valid(margin) ? clamp(margin / 40) : null,
@@ -183,6 +186,7 @@ export function rank(
       profit,
       margin,
       tags,
+      audit,
       blocked,
       review,
       pressure,
