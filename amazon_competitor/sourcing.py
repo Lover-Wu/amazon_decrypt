@@ -169,7 +169,7 @@ class Sourcing:
                 row=db.execute("SELECT payload FROM supply_searches WHERE product=?",(key,)).fetchone()
             return json.loads(row[0]) if row else {"items":[]}
         term, limit=data.get("term"),data.get("limit")
-        if action not in ("search","preview") or not isinstance(term,str) or not 1<=len(term.strip())<=60 or type(limit)!=int or not 1<=limit<=30:
+        if action not in ("search","preview","append") or not isinstance(term,str) or not 1<=len(term.strip())<=60 or type(limit)!=int or not 1<=limit<=30:
             raise ValueError("请填写关键词和 1–30 件的采集数量")
         if not self.service.collection_lock.acquire(False):
             raise ValueError("已有采集任务，请稍候再试")
@@ -179,7 +179,13 @@ class Sourcing:
             if action=="preview":
                 return result
             with self.library.db() as db:
-                db.execute("INSERT OR REPLACE INTO supply_searches VALUES(?,?)",(key,dump(result)))
+                saved = result
+                if action == "append":
+                    row = db.execute("SELECT payload FROM supply_searches WHERE product=?", (key,)).fetchone()
+                    old = json.loads(row[0])["items"] if row else []
+                    ids = {o["id"] for o in result["items"]}
+                    saved = dict(result, items=result["items"] + [o for o in old if o["id"] not in ids])
+                db.execute("INSERT OR REPLACE INTO supply_searches VALUES(?,?)",(key,dump(saved)))
             return result
         except ValueError:
             raise

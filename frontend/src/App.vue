@@ -55,6 +55,8 @@ async function monitorItem(p: Product) {
   await nextTick();
   monitorPage.value?.addSelection([p]);
 }
+import Workflow from "./Workflow.vue";
+const workflow = ref<InstanceType<typeof Workflow>>();
 import Business from "./Business.vue";
 import Reviews from "./Reviews.vue";
 const reviewTarget = ref<Product>();
@@ -97,6 +99,7 @@ const menu = [
   {
     group: "研究工具",
     items: [
+      ["AI 自动选品", Sparkles],
       ["商机发现", Lightbulb],
       ["选品与经营", Compass],
       ["竞品监控", Radar],
@@ -437,6 +440,7 @@ async function tick() {
       thinking.value ||
       progress.value ||
       aiProgress.value ||
+      workflow.value?.busy ||
       (screen.value === "全平台搜索" && center.value?.busy)
       ? 850
       : 5000,
@@ -539,21 +543,30 @@ onUnmounted(() => clearTimeout(timer));
             class="link"
             @click="
               navigate(
-                progress || (busy && !thinking)
-                  ? center?.busy
-                    ? '全平台搜索'
-                    : '任务中心'
-                  : aiProgress?.includes('选品建议')
-                    ? '选品与经营'
-                    : aiProgress?.includes('评论情感')
-                      ? '评论洞察'
-                      : 'AI 分析',
+                workflow?.busy
+                  ? 'AI 自动选品'
+                  : progress || (busy && !thinking)
+                    ? center?.busy
+                      ? '全平台搜索'
+                      : '任务中心'
+                    : aiProgress?.includes('选品建议')
+                      ? '选品与经营'
+                      : aiProgress?.includes('评论情感')
+                        ? '评论洞察'
+                        : 'AI 分析',
               )
             "
           >
             查看进度 <ArrowRight />
           </button>
         </div>
+        <Workflow
+          ref="workflow"
+          v-show="screen === 'AI 自动选品'"
+          :zip="zip"
+          :progress="progress || aiProgress"
+          @business="openBusiness"
+        />
         <SearchCenter
           ref="center"
           v-show="screen === '全平台搜索'"

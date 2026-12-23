@@ -115,6 +115,15 @@ def handle(source, key, data):
                             if section.get(name):
                                 identity[name]=str(section[name])[:90]
                 images[0]=(product.get("images") or [""])[0]
+        elif key.startswith("ext-"):
+            row = db.execute("SELECT payload FROM external_items WHERE id=?", (key,)).fetchone()
+            if row:
+                product = json.loads(row[0])
+                images[0] = product.get("image") or ""
+                if product.get("brand"):
+                    identity["Brand"] = product["brand"]
+                if product.get("facts",{}).get("model"):
+                    identity["Model Number"] = product["facts"]["model"]
         pair=dump([key,code,images])
         row=db.execute("SELECT payload FROM offer_reviews WHERE id=?",(code,)).fetchone()
         detail=json.loads(row[0]) if row else {}
