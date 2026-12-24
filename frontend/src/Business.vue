@@ -584,7 +584,12 @@ onMounted(async () => {
                   <small v-if="p.location_note">{{ p.location_note }}</small>
                   <button
                     class="link"
-                    v-if="p.original?.seller_id || (p.url && (p.store || (p.market === 'eBay' && p.seller)))"
+                    v-if="
+                      p.original?.seller_id ||
+                      (p.url &&
+                        ((['Walmart', 'eBay'].includes(p.market) && p.store) ||
+                          (p.market === 'eBay' && p.seller)))
+                    "
                     @click="shop(p)"
                   >
                     采集该店

@@ -7,7 +7,7 @@ import { charges, defaults } from "./comparison.js";
 import { allocate, createJob, run, exportList, stages } from "./workflow.js";
 const props = defineProps<{ zip: string; progress: string }>();
 defineEmits<{ business: [any, string] }>();
-const sites = ["Amazon US", "Walmart", "eBay"];
+const sites = ["Amazon US", "Walmart", "eBay", "AliExpress", "Temu", "TikTok Shop"];
 const storage = "pinyan.workflow.v3";
 function read(key: string, initial: any = {}) {
   try {
@@ -16,6 +16,12 @@ function read(key: string, initial: any = {}) {
     return initial;
   }
 }
+import { snapshot } from "./schedule.js";
+import Interest from "./Interest.vue";
+const repeat = ref(false),
+  at = ref("09:00"),
+  weekday = ref(-1),
+  notice = ref("");
 const history = ref<any[]>(read(storage, []));
 const job = ref<any>(history.value[0]);
 const form = ref<any>({
@@ -138,8 +144,11 @@ function inspect(j: any) {
   }
 }
 if (job.value) inspect(job.value);
+const feeDefaults = JSON.parse(JSON.stringify(form.value.fees));
 function setup() {
   if (job.value) form.value = JSON.parse(JSON.stringify(job.value.config));
+  form.value.fees = { ...JSON.parse(JSON.stringify(feeDefaults)), ...form.value.fees };
+  repeat.value = false;
   templates.value = read("pinyan.compare.templates");
   confirmData.value = false;
   configure.value = true;
@@ -214,6 +223,19 @@ async function execute(fresh: boolean) {
             throw Error(m + " 费用来源、日期、续重或费率无效");
           t.target = c.margin;
         }
+        if (repeat.value) {
+          await api("scheduler", {
+            action: "create",
+            consent: true,
+            config: c,
+            time: at.value,
+            weekday: weekday.value,
+            ...snapshot(),
+          });
+          notice.value = "已创建定时计划，可在「调度与通知」管理。";
+          confirmData.value = false;
+          return;
+        }
         inspect(createJob(c));
       } else {
         const stored = read(storage, []).find((x: any) => x.created === job.value.created);
@@ -232,6 +254,14 @@ async function execute(fresh: boolean) {
         job.value.config.minutes = minutes.value;
       }
       await run(job.value, { api, inventory, save, paused: () => stop.value });
+      if (!job.value.queue.length)
+        await api("scheduler", {
+          action: "completed",
+          category: job.value.config.category,
+          count: selected.value.length,
+        }).catch(() => {
+          error.value = "任务已完成，通知入队失败";
+        });
     });
   } catch (e) {
     error.value =
@@ -318,7 +348,10 @@ defineExpose({ busy });
           /></label>
         </div>
         <label><input type="checkbox" v-model="form.exclude" /> 排除品牌商品，品牌未知转待核</label>
-        <p>最低星级和购买量填 0 可保留数据缺失的商品。预算按整份清单累计采购、损耗包装、头程和进口税。</p>
+        <p>
+          AliExpress、Temu、TikTok Shop 以无地区公开报价试算，须核实币种和配送。最低星级和购买量填 0
+          可保留数据缺失的商品。预算按整份清单累计采购、损耗包装、头程和进口税。
+        </p>
       </section>
       <section class="card">
         <h2>2　采购与跨境物流</h2>
@@ -370,6 +403,24 @@ defineExpose({ busy });
       </section>
       <section class="card">
         <h2>4　任务与 AI 预算</h2>
+        <div class="tools">
+          <label
+            ><input type="checkbox" v-model="form.google" /> 查询首个英文词的 Google Trends 美国近 12
+            个月热度</label
+          >
+          <label><input type="checkbox" v-model="repeat" /> 定时选品</label>
+          <template v-if="repeat"
+            ><select aria-label="频率" v-model.number="weekday">
+              <option :value="-1">每天</option>
+              <option v-for="(d, i) in '一二三四五六日'.split('')" :key="d" :value="i">
+                每周{{ d }}
+              </option></select
+            ><label>北京时间 <input required type="time" v-model="at" /></label
+          ></template>
+        </div>
+        <p v-if="repeat">
+          按次限制模型调用，计划将重复运行并可能产生费用。保存当前条件、包装与风险复核快照到本机服务。网页可关闭，电脑和服务需保持运行。
+        </p>
         <div class="grid">
           <label v-for="(label, k) in settings" :key="k"
             >{{ label }}<input type="number" min="1" required :max="maxima[k]" v-model.number="form[k]"
@@ -385,10 +436,13 @@ defineExpose({ busy });
           我已核对费用，同意将品类、价格条件、商品标题、公开主图和规格发送至已配置模型。</label
         >
         <p>
-          任务依次使用本机浏览器，遇验证需手动处理。保持页面打开，可切换侧栏。本浏览器保留最近 5
+          任务依次使用本机浏览器，遇验证需手动处理。手动任务需保持页面打开，可切换侧栏。本浏览器保留最近 5
           个任务，创建新任务可能淘汰最旧记录。只生成建议清单，不下单。
         </p>
-        <button class="primary" :disabled="busy || !form.sites.length || !confirmData">启动自动选品</button>
+        <button class="primary" :disabled="busy || !form.sites.length || !confirmData">
+          {{ repeat ? "保存并启用定时计划" : "启动自动选品" }}
+        </button>
+        <p v-if="notice" class="notice">{{ notice }}</p>
       </section>
     </form>
     <template v-else-if="job">
@@ -438,6 +492,7 @@ defineExpose({ busy });
       </section>
       <section class="card">
         <h2>市场初筛</h2>
+        <Interest v-if="job.google" :data="job.google" />
         <p>
           采集 {{ job.hits.length }} 条 · 去重入库 {{ job.sample ?? "—" }} 件 · 深入研究
           {{ job.products.length }} 件

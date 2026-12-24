@@ -62,6 +62,7 @@ async function monitorItem(p: Product) {
 }
 import Trends from "./Trends.vue";
 const trendItem = ref("");
+import Scheduler from "./Scheduler.vue";
 import Workflow from "./Workflow.vue";
 const workflow = ref<InstanceType<typeof Workflow>>();
 import Business from "./Business.vue";
@@ -107,6 +108,7 @@ const menu = [
     group: "研究工具",
     items: [
       ["AI 自动选品", Sparkles],
+      ["调度与通知", ListChecks],
       ["趋势与风险", ChartPie],
       ["商机发现", Lightbulb],
       ["选品与经营", Compass],
@@ -575,6 +577,7 @@ onUnmounted(() => clearTimeout(timer));
           @monitor="monitorItem"
           @business="openBusiness"
         />
+        <Scheduler v-if="screen === '调度与通知'" @create="navigate('AI 自动选品')" />
         <Workflow
           ref="workflow"
           v-show="screen === 'AI 自动选品'"

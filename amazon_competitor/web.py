@@ -333,8 +333,16 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
     business = Business(library, service)
     sourcing = Sourcing(library, service)
     monitor = service.monitor = Monitor(library, service)
-    app = FastAPI(lifespan=monitor.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    from .scheduler import Scheduler
+    scheduler = Scheduler(library,service,business,sourcing,monitor)
+    app = FastAPI(lifespan=scheduler.lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.research_service = service
+    app.state.scheduler = scheduler
+
+    @app.get("/api/scheduler")
+    def schedules():
+        return scheduler.view()
+
     dist = ASSETS.parents[1] / "frontend" / "dist"
 
     @app.middleware("http")
@@ -439,6 +447,11 @@ def create_app(path=WORKSPACE_FILE, browser_path=None, headed=False):
             data = await request.json()
             if not isinstance(data, dict):
                 raise ValueError("请求内容须为对象")
+            if action == "scheduler":
+                return await run_in_threadpool(scheduler.action,data)
+            if action == "google-trends":
+                from .google_trends import explore
+                return await run_in_threadpool(explore,service,data)
             if action == "sourcing":
                 return await run_in_threadpool(sourcing.handle, data)
             if action == "channels":

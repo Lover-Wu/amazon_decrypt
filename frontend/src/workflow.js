@@ -6,6 +6,7 @@ import { supplierRisk, skuIssue } from "./batch.js";
 
 export const stages = {
   terms: "AI 生成关键词",
+  trends: "Google Trends 热度",
   search: "多站采集",
   rank: "去重与市场评分",
   expand: "AI 生成采购词",
@@ -335,9 +336,14 @@ export async function advance(job, api, inventory) {
       });
       job.terms = data.queries.slice(0, c.words);
       return [
+        ...(c.google ? [{ kind: "trends" }] : []),
         ...job.terms.flatMap((query) => c.sites.map((market) => ({ kind: "search", query, market }))),
         { kind: "rank" },
       ];
+    }
+    case "trends": {
+      job.google = await api("google-trends", { query: job.terms[0], window: "today 12-m" });
+      return [];
     }
     case "search": {
       const result = await api("channels", {
@@ -403,6 +409,7 @@ export function recover(job, message) {
   const { kind, i, n, attempt } = job.queue[0],
     p = job.products[i];
   if (kind === "terms" || kind === "rank" || kind === "evaluate") return null;
+  if (kind === "trends") return [];
   if (kind === "search") {
     if (job.queue[1]?.kind === "rank" && !job.hits.length) return null;
     return [];

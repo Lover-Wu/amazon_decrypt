@@ -9,7 +9,9 @@ from socket import socket
 from .library import dump, now
 from .scraping.collection import ChromiumOptions, ChromiumPage, default_chrome_path
 
-SITES = {"Amazon US":"amazon.com", "Walmart":"walmart.com", "eBay":"ebay.com"}
+from . import markets
+
+SITES = {**markets.HOSTS,"Amazon US":"amazon.com", "Walmart":"walmart.com", "eBay":"ebay.com"}
 
 
 def store_code(market, raw):
@@ -37,6 +39,8 @@ def store_code(market, raw):
 
 
 def target_url(market, term, region, store):
+    if market in markets.HOSTS:
+        return markets.search_url(market,term)
     if market == "eBay":
         params = {"_nkw":term,"_fcid":"1","_stpos":region}
         if store:
@@ -107,7 +111,11 @@ def check_page(page, market, progress):
     waiting = False
     while True:
         url = urlsplit(page.url)
-        if url.hostname not in (SITES[market], "www."+SITES[market]):
+        host = SITES[market]
+        allowed = {prefix + host for prefix in ("", "www.", "shop.", "us.", "m.")}
+        if market == "AliExpress":
+            allowed.update(("aliexpress.us", "www.aliexpress.us"))
+        if url.hostname not in allowed:
             raise ValueError("已离开所选站点，停止采集")
         if not re.search(r"robot or human|security measure|pardon our interruption|captcha|verify you|/blocked|/splashui",
                          (page.title or "")+" "+url.path,re.I):
@@ -209,6 +217,8 @@ def collect(service, market, region, term, store, limit, progress, page_region=F
         page.get(url,timeout=35,retry=0)
         sleep(5)
         check_page(page,market,progress)
+        if market in markets.HOSTS:
+            return markets.listings(page,market,term,limit,progress)
         if market=="Walmart":
             if page_region:
                 label=page.run_js("""return [...document.querySelectorAll('button')].find(b=>b.innerText.includes('How do you want'))?.innerText||''""")
@@ -267,6 +277,8 @@ def handle(service, data):
     raw,keyword=data.get("store",""),data.get("query","")
     if not isinstance(raw,str) or not isinstance(keyword,str) or len(keyword)>120:
         raise ValueError("请检查店铺和关键词")
+    if market in markets.HOSTS and raw.strip():
+        raise ValueError("此平台仅支持关键词搜索")
     store=store_code(market,raw) if raw.strip() else ""
     keyword=keyword.strip()
     if not keyword and not store:

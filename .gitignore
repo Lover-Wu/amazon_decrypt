@@ -5,3 +5,4 @@ __pycache__/
 .pytest_cache/
 .env
 *browser_data/
+reports/.channel-*_data/

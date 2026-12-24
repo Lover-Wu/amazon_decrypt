@@ -24,6 +24,9 @@ return [...document.querySelectorAll('a[href*="detail.1688.com/offer/"]')].map(a
 def image_allowed(url):
     parts = urlsplit(url)
     return parts.scheme == "https" and (
+        (re.fullmatch(r"ae\d+\.alicdn\.com",parts.netloc) and parts.path.startswith(("/kf/","/imgextra/"))) or
+        (parts.netloc in ("img.kwcdn.com","img.temu.com") and parts.path.startswith(("/product/","/goods/"))) or
+        (re.fullmatch(r"p\d+[-a-z0-9]*\.(?:tiktokcdn-us|tiktokcdn|tiktokcdn-eu)\.com",parts.netloc) and parts.path.startswith("/")) or
         (parts.netloc == "i.ebayimg.com" and parts.path.startswith("/images/")) or
         (parts.netloc in ("i5.walmartimages.com", "i5.walmartimages.ca") and parts.path.startswith("/asr/")) or
         (parts.netloc in ("m.media-amazon.com", "images-na.ssl-images-amazon.com")

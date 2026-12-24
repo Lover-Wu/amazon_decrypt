@@ -6,7 +6,7 @@ import { context, screen, preferences } from "./screening.js";
 import { combineResults, runQueue } from "./searchQueue.js";
 const props = defineProps<{ zip: string; progress: string; visible: boolean }>();
 defineEmits<{ advanced: []; monitor: [Product]; business: [Item, string] }>();
-const sites = ["Amazon US", "Walmart", "eBay", "1688"];
+const sites = ["Amazon US", "Walmart", "eBay", "AliExpress", "Temu", "TikTok Shop", "1688"];
 const modes = ["实时联网", "本地商品库", "本地 + 联网"];
 const mode = ref(modes[0]),
   selected = ref(["Amazon US"]),
@@ -18,7 +18,11 @@ const mode = ref(modes[0]),
 const online = computed(() => mode.value !== modes[1]);
 const retail = computed(() => selected.value.filter((m) => m !== "1688"));
 const byStore = computed(
-  () => mode.value === modes[0] && selected.value.length === 1 && retail.value.length === 1,
+  () =>
+    mode.value === modes[0] &&
+    selected.value.length === 1 &&
+    retail.value.length === 1 &&
+    sites.slice(0, 3).includes(selected.value[0]),
 );
 watch(
   [mode, selected],
@@ -34,7 +38,7 @@ watch(
   },
 );
 watch(mode, () => {
-  if (!online.value) selected.value = retail.value.length ? retail.value : sites.slice(0, 3);
+  if (!online.value) selected.value = retail.value.length ? retail.value : sites.slice(0, -1);
 });
 const busy = ref(false),
   stop = ref(false),
@@ -67,6 +71,34 @@ watch(
     if (v) brief.value = context(preferences(), brief.value.plans);
   },
 );
+import Interest from "./Interest.vue";
+const period = ref("today 12-m"),
+  trend = ref<any>(),
+  trendError = ref(""),
+  trendBusy = ref(false);
+const url = computed(
+  () =>
+    "https://trends.google.com/trends/explore?" +
+    new URLSearchParams({ geo: "US", date: period.value, q: query.value }),
+);
+async function interest(event?: Event) {
+  trendError.value = "";
+  trendBusy.value = true;
+  try {
+    const el = event?.target as HTMLInputElement | undefined;
+    const file = el?.files?.[0];
+    if (el) el.value = "";
+    if (file && file.size > 1000000) throw Error("文件超过 1 MB");
+    trend.value = await api(
+      "google-trends",
+      file ? { csv: await file.text() } : { query: query.value, window: period.value },
+    );
+  } catch (e) {
+    trendError.value = String(e);
+  } finally {
+    trendBusy.value = false;
+  }
+}
 const summary = ref("");
 function shop(p: Item) {
   if (busy.value) return;
@@ -155,7 +187,11 @@ async function run(retry?: Job) {
         try {
           const items = matchItems(await readItems(), request.query);
           local.value = items.filter(
-            (p) => retail.value.includes(p.market) && (!request.region || p.region === request.region),
+            (p) =>
+              retail.value.includes(p.market) &&
+              (!request.region ||
+                p.region === request.region ||
+                (!p.region && sites.slice(3, -1).includes(p.market))),
           );
         } catch (e) {
           error.value = "本地读取失败 · " + String(e);
@@ -186,7 +222,9 @@ async function run(retry?: Job) {
             ><input type="checkbox" v-model="selected" :value="m" :disabled="!online && m === '1688'" />{{ m
             }}{{ m === "1688" ? " · 采购" : "" }}</label
           >
-          <button type="button" class="link" @click="selected = sites.slice(0, online ? 4 : 3)">全选</button>
+          <button type="button" class="link" @click="selected = online ? [...sites] : sites.slice(0, -1)">
+            全选
+          </button>
         </div>
         <div class="group">
           <input
@@ -227,12 +265,40 @@ async function run(retry?: Job) {
           >
         </div>
         <small v-if="online"
-          >共用采集浏览器，各站依次执行。实时联网模式单选零售平台可限定店铺。Walmart 按附近门店核对地区。1688
+          >共用采集浏览器，各站依次执行。仅 Amazon、Walmart、eBay 支持店铺限定。AliExpress、Temu、TikTok Shop
+          按无邮编样本保存，查询本地时同时展示这些无地区样本。Walmart 按附近门店核对地区。1688
           仅预览货源，不覆盖已保存的采购记录。</small
         >
-        <small v-else>仅查本机已入库商品，不访问电商网站。清空邮编可查看全部地区。</small>
+        <small v-else
+          >仅查本机已入库商品，不访问电商网站。新平台无邮编样本会一并展示，清空邮编可查看全部地区。</small
+        >
       </fieldset>
     </form>
+    <details class="card">
+      <summary>Google Trends · 搜索热度</summary>
+      <div class="group">
+        <input
+          v-model.trim="query"
+          aria-label="热度关键词"
+          maxlength="120"
+          placeholder="与商品搜索共用关键词"
+        />
+        <select v-model="period" aria-label="热度范围">
+          <option value="today 3-m">美国近 90 天</option>
+          <option value="today 12-m">美国近 12 个月</option>
+          <option value="today 5-y">美国近 5 年</option>
+        </select>
+        <button :disabled="!query || busy || trendBusy" @click="interest()">
+          {{ trendBusy ? "正在读取…" : "查询热度" }}
+        </button>
+        <a :href="url" target="_blank" rel="noreferrer">打开 Google Trends ↗</a>
+        <label
+          >导入单词热度 CSV <input :disabled="trendBusy" type="file" accept=".csv" @change="interest"
+        /></label>
+      </div>
+      <p v-if="trendError" class="alert">{{ trendError }}</p>
+      <Interest v-if="trend" :data="trend" />
+    </details>
     <div v-if="summary" class="row wrap">
       <b>{{ summary }}</b><button
         v-if="busy && jobs.some((j) => j.state === '等待中')"
@@ -292,7 +358,9 @@ async function run(retry?: Job) {
             }}
             · {{ dateText(p.original?.observed || p.updated) }}</span
           >
-          <small>{{ p.region || "地区未记录" }} · {{ p.asin }}</small>
+          <small v-if="p.location_note">{{ p.location_note }}</small><small
+            >{{ p.region || "地区未记录" }} · {{ p.asin }}</small
+          >
           <small v-if="audit.blocked || labels" :class="{ bad: audit.blocked || audit.pending }"
             >{{ audit.status }} · {{ labels || "人工标记" }}</small
           >
